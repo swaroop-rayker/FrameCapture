@@ -232,6 +232,7 @@ protected:
                 audio_wall_ns += kPeriodNs;
             }
 
+            await_room(pipeline, out.emitted_frames);
             static_cast<void>(pipeline.submit(stamped));
             source.release(frame.value());
             ++out.emitted_frames;
@@ -280,6 +281,23 @@ protected:
             ADD_FAILURE() << "the output did not validate: " << report.value().detail;
         }
         return out;
+    }
+
+    /// Keeps the feed from overrunning the encode queue. It runs as fast as the source can
+    /// draw, over 100 fps on this rig once the GPU has clocked up, and a frame the queue drops
+    /// is filled with a repeat: which reads as "the pause was filled" when no pause was involved.
+    static void await_room(const VideoPipeline& pipeline, int submitted) {
+        constexpr std::uint64_t kMaxInFlight = 4; // of the queue's 8
+        for (int spins = 0; spins < 2000; ++spins) {
+            const fc::pipeline::PipelineStats stats = pipeline.stats();
+            const std::uint64_t settled = stats.frames_encoded + stats.frames_paced_out + stats.frames_queue_dropped +
+                                          stats.frames_awaiting_epoch;
+            if (static_cast<std::uint64_t>(submitted) < settled + kMaxInFlight) {
+                return;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds{1});
+        }
+        ADD_FAILURE() << "the pipeline never drained";
     }
 
     static std::unique_ptr<fc::test::TempDir> dir_;
@@ -397,6 +415,9 @@ TEST_F(PauseResumeTest, ThreePausesExciseTheirTimeFromBothStreamsAndNothingElse)
     EXPECT_EQ(recorded.stats.frames_excised, 0U)
         << "frames were captured inside a paused span; the feed did not stop when it was told to";
 
+    std::printf("[row 18] lost to a full queue %llu, paced out %llu\n",
+                static_cast<unsigned long long>(recorded.stats.frames_queue_dropped),
+                static_cast<unsigned long long>(recorded.stats.frames_paced_out));
     std::printf("[row 18] %zu frames, %zu pauses totalling %lld ms; worst A/V offset %+.3f ms at mark %zu "
                 "(limit %.0f ms), growth %+.3f ms, %d repeats, %llu duplicates, %llu stragglers\n",
                 media.video.barcodes.size(), static_cast<std::size_t>(recorded.stats.pauses),

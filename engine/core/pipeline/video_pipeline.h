@@ -332,6 +332,15 @@ public:
     /// capture backend still owns.
     Result<void> submit(const capture::CaptureFrame& frame);
 
+    /// Says that nothing was captured up to `qpc_ns`, so the picture so far fills the
+    /// timeline to there. Never blocks.
+    ///
+    /// WGC delivers nothing at all while the screen is still. The caller knows that and the
+    /// pipeline does not: called every time the capture backend times out, this spreads the
+    /// fillers of a still screen over the time it was still, and called once before `stop` it
+    /// makes the video as long as the sound.
+    void note_unchanged(std::int64_t qpc_ns);
+
     /// Reports the first audio packet's timestamp, so `t0` can be the moment
     /// **both** streams are live (SPEC.md §7.1).
     ///

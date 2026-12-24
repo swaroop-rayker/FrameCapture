@@ -795,10 +795,23 @@ TEST(FramePacer, EvennessDegradesGracefullyUnderAJitterySource) {
 // exist to keep it that way.
 // ---------------------------------------------------------------------------
 
-/// Half a slot: the bound `|staleness_ns|` cannot exceed by construction, since a
-/// timestamp further out than that quantizes to a different slot.
+/// Half a slot: the bound `|staleness_ns|` cannot exceed for a frame in its own slot, since
+/// a timestamp further out than that quantizes to a different one.
 std::int64_t half_slot_ns(int fps) {
     return kNsPerSecond / (2 * static_cast<std::int64_t>(fps));
+}
+
+/// A frame is in its own slot, or in the very next one and then only because its own was
+/// taken (BUG-061). Never early, never two slots late.
+void expect_own_slot_or_the_next(const Pacer& pacer, const PacingDecision& decision, std::int64_t timestamp,
+                                 std::int64_t previous_index, int fps) {
+    const std::int64_t own = quantize_index(timestamp, pacer.t0_ns(), fps);
+    if (decision.index == own) {
+        EXPECT_LE(std::abs(decision.staleness_ns), half_slot_ns(fps)) << "in its own slot, yet over half a slot out";
+        return;
+    }
+    EXPECT_EQ(decision.index, own + 1) << "moved by more than one slot";
+    EXPECT_EQ(previous_index, own) << "moved although its own slot was free";
 }
 
 /// Runs a scripted timestamp sequence through the pacer and checks the invariants
@@ -822,8 +835,8 @@ std::vector<std::int64_t> run_and_check_invariants(Pacer& pacer, const std::vect
 
         EXPECT_GT(decision.pts, previous) << "PTS went backwards";
         EXPECT_EQ(decision.pts % ticks_per_frame(fps), 0) << "PTS is off the grid";
-        EXPECT_LE(std::abs(decision.staleness_ns), half_slot_ns(fps))
-            << "staleness exceeded half a slot, which should be impossible";
+        const std::int64_t before = previous < 0 ? -1 : previous / ticks_per_frame(fps);
+        expect_own_slot_or_the_next(pacer, decision, timestamp, before, fps);
         previous = decision.pts;
         pts.push_back(decision.pts);
     }
@@ -1025,22 +1038,25 @@ TEST(FramePacer, AVariableSourceDoesNotDriftOverAThirtyMinuteRun) {
 // ---------------------------------------------------------------------------
 
 // The bound is structural: a timestamp further than half a slot from the slot's
-// nominal time quantizes into a different slot, so it cannot be reported here.
-TEST(FramePacer, StalenessNeverExceedsHalfASlot) {
+// nominal time quantizes into a different slot. The one exception is a frame given the slot
+// after its own because its own was taken, which adds exactly one.
+TEST(FramePacer, StalenessNeverExceedsHalfASlotBeyondTheFramesOwn) {
     constexpr int kFps = 60;
     Pacer pacer(kFps);
     pacer.start(0);
 
     Rng rng{0xFEEDFACEULL};
     std::int64_t now = 0;
+    std::int64_t previous_index = -1;
     while (now < 5 * kNsPerSecond) {
         const PacingDecision decision = pacer.decide(now);
         if (!decision.drop) {
-            EXPECT_LE(std::abs(decision.staleness_ns), half_slot_ns(kFps));
+            expect_own_slot_or_the_next(pacer, decision, now, previous_index, kFps);
+            previous_index = decision.index;
         }
         now += rng.range(4'000'000, 30'000'000); // 33-250 fps, deliberately wild
     }
-    EXPECT_LE(pacer.worst_staleness_ns(), half_slot_ns(kFps));
+    EXPECT_LE(pacer.worst_staleness_ns(), 3 * half_slot_ns(kFps));
     EXPECT_GT(pacer.staleness_samples(), 0u);
 }
 
@@ -1124,6 +1140,114 @@ TEST(FramePacer, DecidingBeforeStartDropsRatherThanInventingAnEpoch) {
     EXPECT_FALSE(pacer.started());
     const PacingDecision decision = pacer.decide(1'000'000);
     EXPECT_TRUE(decision.drop);
+}
+
+// ---------------------------------------------------------------------------
+// A source at the grid's own rate, on a display that is not (BUG-061)
+// ---------------------------------------------------------------------------
+
+/// A 60 fps source seen through a `refresh_hz` display: each picture arrives on the first
+/// refresh after it was drawn. `phase` moves the display against the source, and `epoch`
+/// moves the grid against both, because all three are luck in a real recording.
+struct ThroughADisplay {
+    int kept = 0;
+    std::int64_t latest_ns = 0;
+};
+
+ThroughADisplay play_through(int refresh_hz, double phase, double epoch) {
+    constexpr int kFps = 60;
+    constexpr int kFrames = 1200;
+    const double refresh_ns = 1e9 / refresh_hz;
+    Pacer pacer{kFps};
+    pacer.start(static_cast<std::int64_t>(epoch * 1e9 / kFps));
+
+    ThroughADisplay result;
+    for (int frame = 60; frame < 60 + kFrames; ++frame) {
+        const double drawn = frame * 1e9 / kFps;
+        const double shown = (std::ceil((drawn / refresh_ns) - phase) + phase) * refresh_ns;
+        const PacingDecision decision = pacer.decide(std::llround(shown));
+        // The first quarter second is judged by the plain rule, before the rate is known.
+        if (frame >= 60 + 16) {
+            result.kept += decision.drop ? 0 : 1;
+            result.latest_ns = std::max(result.latest_ns, decision.drop ? 0 : decision.staleness_ns);
+        }
+    }
+    return result;
+}
+
+TEST(FramePacer, ASourceAtTheRecordingsOwnRateKeepsEveryPictureOnAnyDisplay) {
+    for (const int refresh_hz : {75, 90, 100, 120, 144, 165, 240}) {
+        for (int phase = 0; phase < 10; ++phase) {
+            for (int epoch = 0; epoch < 10; ++epoch) {
+                const ThroughADisplay result = play_through(refresh_hz, phase / 10.0, epoch / 10.0);
+                ASSERT_EQ(result.kept, 1200 - 16) << refresh_hz << " Hz, phase " << phase << ", epoch " << epoch
+                                                  << ": pictures were thrown away beside slots left empty";
+                ASSERT_LE(result.latest_ns, (3 * half_slot_ns(60)) + 1)
+                    << refresh_hz << " Hz, phase " << phase << ", epoch " << epoch << ": the shift grew past one slot";
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Holding a still screen (SPEC.md §7.2)
+// ---------------------------------------------------------------------------
+
+TEST(FramePacer, HoldingFillsUpToButNotIncludingTheCurrentSlot) {
+    constexpr int kFps = 60;
+    Pacer pacer{kFps};
+    pacer.start(0);
+    ASSERT_FALSE(pacer.decide(0).drop);
+
+    const std::vector<std::int64_t> filled = pacer.hold(on_grid(5, kFps));
+    ASSERT_EQ(filled.size(), 4U);
+    EXPECT_EQ(filled.front(), 1000);
+    EXPECT_EQ(filled.back(), 4000);
+
+    // The frame captured at that very moment still has its slot, with nothing to fill.
+    const PacingDecision next = pacer.decide(on_grid(5, kFps));
+    EXPECT_FALSE(next.drop);
+    EXPECT_EQ(next.pts, 5000);
+    EXPECT_TRUE(next.duplicate_pts.empty());
+    EXPECT_EQ(pacer.emitted(), 6U);
+    EXPECT_EQ(pacer.duplicated(), 4U);
+}
+
+TEST(FramePacer, HoldingRepeatedlyFillsEachSlotOnce) {
+    constexpr int kFps = 60;
+    Pacer pacer{kFps};
+    pacer.start(0);
+    ASSERT_FALSE(pacer.decide(0).drop);
+
+    std::int64_t expected = 1000;
+    for (int tick = 1; tick <= 50; ++tick) {
+        for (const std::int64_t pts : pacer.hold(tick * (kNsPerSecond / 10))) {
+            EXPECT_EQ(pts, expected);
+            expected += 1000;
+        }
+    }
+    EXPECT_EQ(expected, 300 * 1000) << "five seconds of a still screen is 300 slots, the last still open";
+}
+
+TEST(FramePacer, HoldingBeforeTheFirstFrameFillsNothing) {
+    Pacer pacer{60};
+    EXPECT_TRUE(pacer.hold(kNsPerSecond).empty()) << "no epoch yet";
+    pacer.start(0);
+    EXPECT_TRUE(pacer.hold(kNsPerSecond).empty()) << "there is no picture to repeat";
+}
+
+TEST(FramePacer, HoldingDuringAPauseFillsNothing) {
+    fc::timing::PauseClock clock;
+    Pacer pacer{60};
+    pacer.attach_pause_clock(&clock);
+    pacer.start(0);
+    ASSERT_FALSE(pacer.decide(0).drop);
+
+    ASSERT_TRUE(clock.pause(kNsPerSecond));
+    EXPECT_TRUE(pacer.hold(2 * kNsPerSecond).empty());
+    ASSERT_TRUE(clock.resume(3 * kNsPerSecond));
+    // Two seconds were cut out, so 3.5 s of wall clock is 1.5 s of recording.
+    EXPECT_EQ(pacer.hold((7 * kNsPerSecond) / 2).size(), 89U);
 }
 
 } // namespace

@@ -245,6 +245,8 @@ Color bugs are silent and ship. Lock every stage.
                                              duplicates of the last frame, then emit this one
   pts = expected_index * (timebase_den / fps)
   ```
+- **Amended 2026-12-24 (BUG-061), for a source that is not faster than the recording.** When `expected_index == last_emitted_index`, the frame takes the next slot instead of being dropped, provided the last 16 frames arrived no faster than the grid. A 60 fps source on a 144 Hz display arrives 13.9 and 20.8 ms apart, so at an unlucky phase two frames round into one slot and leave its neighbour empty: up to a quarter of the pictures lost, at exactly the right frame rate. The shift is never more than one slot. A faster source follows the rule above unchanged, because dropping by rounding is what keeps its frames evenly spread.
+- **A still screen is held as time passes, not when it next changes.** The capture loop reports each timeout, and the slots up to that moment are filled with the last frame. The final report comes at stop, so the video lasts as long as the audio.
 - **Duplicates are emitted deliberately with correct PTS.** This is what makes a 12 fps source look like smooth-but-low-fps video instead of a jerky, timestamp-scrambled mess. It is also why the "repeated jerky frames" bug happens when you *don't* do it: naive implementations emit the duplicate with the *wrong* PTS, and the player judders.
 - Hard cap: never emit more than `fps` frames per second of wall clock, even if the source produces 240.
 

@@ -48,6 +48,7 @@ void Pacer::start(std::int64_t t0_ns) noexcept {
     last_index_ = -1;
     last_pts_ = -1;
     started_ = true;
+    recent_count_ = 0;
 }
 
 double Pacer::timeline_seconds() const noexcept {
@@ -96,6 +97,19 @@ void Pacer::reserve_discontinuity(int frames) noexcept {
     reserved_ += static_cast<std::uint64_t>(frames);
 }
 
+bool Pacer::outrunning_grid(std::int64_t timeline_qpc_ns) noexcept {
+    // The time the last `kRecentFrames` took, against the slots they would need. The margin
+    // lets a couple of extra compositor frames through; the slowest common source above
+    // 60 fps is 72, which needs 13.3 slots for 16 frames and is still caught by 13.6.
+    std::int64_t& oldest = recent_ns_[recent_count_ % kRecentFrames];
+    const std::int64_t span = timeline_qpc_ns - oldest;
+    oldest = timeline_qpc_ns;
+    if (++recent_count_ <= kRecentFrames) {
+        return true; // too early to say, so the plain rule applies
+    }
+    return span * fps_ < (static_cast<std::int64_t>(kRecentFrames) * kNsPerSecond * 85) / 100;
+}
+
 PacingDecision Pacer::decide(std::int64_t qpc_ns) {
     PacingDecision decision;
 
@@ -119,13 +133,32 @@ PacingDecision Pacer::decide(std::int64_t qpc_ns) {
             // Captured inside a paused span. There is no slot for it -- that is what
             // excision means -- and it is not a drop: see `excised()`.
             decision.drop = true;
+            decision.excised = true;
             ++excised_;
             return decision;
         }
         timeline_qpc_ns = t0_ns_ + mapped.timeline_ns;
     }
 
-    const std::int64_t index = quantize_index(timeline_qpc_ns, t0_ns_, fps_);
+    std::int64_t index = quantize_index(timeline_qpc_ns, t0_ns_, fps_);
+
+    // Second into a slot, so it takes the next one instead of being thrown away.
+    //
+    // A 60 fps source on a 144 Hz display arrives 13.9 and 20.8 ms apart, never 16.7. Where
+    // those intervals fall against the grid is luck, and on an unlucky recording two frames
+    // round into one slot and leave its neighbour empty, over and over: a quarter of the
+    // pictures lost and as many repeated, at exactly the right rate (BUG-061).
+    //
+    // Only for a source that is not outrunning the grid. A faster one has no neighbour slot to
+    // spare, and dropping by rounding is what keeps *its* survivors evenly spread.
+    //
+    // Only ever one slot, too. A frame whose own slot is behind the last one is still dropped,
+    // so a picture is shown at most one slot after the one it rounds to, and the next gap
+    // absorbs the shift.
+    const bool keeps_up = !outrunning_grid(timeline_qpc_ns);
+    if (index == last_index_ && keeps_up) {
+        ++index;
+    }
 
     // §7.5's "the pause must **not** be filled with duplicates" needs no code of its
     // own, and it is worth saying why rather than leaving it to be rediscovered. The
@@ -179,6 +212,38 @@ PacingDecision Pacer::decide(std::int64_t qpc_ns) {
     last_pts_ = decision.pts;
     ++emitted_;
     return decision;
+}
+
+std::vector<std::int64_t> Pacer::hold(std::int64_t qpc_ns) {
+    std::vector<std::int64_t> slots;
+    if (!started_ || last_index_ < 0) {
+        return slots; // nothing has been shown yet, so there is nothing to repeat
+    }
+
+    std::int64_t timeline_qpc_ns = qpc_ns;
+    if (pause_clock_ != nullptr) {
+        // `observe`, not `map`: this asks where the timeline is and places no item on it.
+        const PauseClock::Mapping mapped = pause_clock_->observe(qpc_ns, t0_ns_);
+        if (mapped.state == PauseClock::State::Excised) {
+            return slots;
+        }
+        timeline_qpc_ns = t0_ns_ + mapped.timeline_ns;
+    }
+
+    const std::int64_t end = quantize_index(timeline_qpc_ns, t0_ns_, fps_);
+    if (end <= last_index_ + 1) {
+        return slots;
+    }
+    const std::int64_t ticks = ticks_per_frame(fps_);
+    slots.reserve(static_cast<std::size_t>(end - last_index_ - 1));
+    for (std::int64_t slot = last_index_ + 1; slot < end; ++slot) {
+        slots.push_back(slot * ticks);
+    }
+    last_index_ = end - 1;
+    last_pts_ = last_index_ * ticks;
+    duplicated_ += slots.size();
+    emitted_ += slots.size();
+    return slots;
 }
 
 } // namespace fc::timing

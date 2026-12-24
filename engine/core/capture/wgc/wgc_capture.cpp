@@ -269,6 +269,16 @@ Result<void> WgcCapture::start(ID3D11Device* device, const CaptureTarget& target
                 session.IsBorderRequired(false);
             }
 
+            // Windows hands over at most one frame per this interval, and its default is 16 ms.
+            // That does not fit a refresh rate above 60 Hz: at 144 Hz a 60 fps source arrived
+            // 50 to 52 times a second and a 144 fps one 48 times, with nothing here able to
+            // count what was withheld (BUG-061). 1 ms means every refresh; the pacer decides
+            // what the recording keeps. Same probe as above: 24H2 and later only.
+            if (winrt::Windows::Foundation::Metadata::ApiInformation::IsPropertyPresent(
+                    winrt::name_of<wgc_ns::GraphicsCaptureSession>(), L"MinUpdateInterval")) {
+                session.MinUpdateInterval(std::chrono::milliseconds{1});
+            }
+
             pool.FrameArrived([this](const wgc_ns::Direct3D11CaptureFramePool& sender, const auto&) {
                 // SPEC.md §4.2: acquire, get the texture, enqueue, return. No
                 // conversion, no encoding, no disk, no logging above TRACE.

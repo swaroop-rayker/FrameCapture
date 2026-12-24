@@ -27,5 +27,8 @@ Thumbs.db
 /perf/results/**/*.etl
 /perf/results/**/*.bin
 /perf/results/**/*.fcrecover
+# Per-fix comparisons: their summaries are kept, their raw runs are not.
+/perf/results/fix*/*_*/
+/perf/results/ab*/*_*/
 /perf/results/**/*.mp4
 /perf/results/**/*.mkv

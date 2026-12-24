@@ -27,10 +27,10 @@ def epochs() -> dict[str, int]:
     text = "".join(f.read_text(encoding="utf-8", errors="replace") for f in sorted(logs.glob("framecapture*.log")))
     runs: dict[str, str] = {}
     starts: dict[str, int] = {}
-    pattern = r"\| (\w{16}) \| .*(?:container opened path=\S*results\\(\w+)\\rec|t0_ns=(\d+))"
+    pattern = r"\| (\w{16}) \| .*(?:container opened path=\S*results\\(\S+?)\\rec|t0_ns=(\d+))"
     for match in re.finditer(pattern, text):
         if match[2]:
-            runs[match[1]] = match[2]
+            runs[match[1]] = match[2].replace("\\", "/")
         else:
             starts.setdefault(match[1], int(match[3]))
     return {run: starts[session] for session, run in runs.items() if session in starts}
@@ -39,11 +39,13 @@ def epochs() -> dict[str, int]:
 def main() -> int:
     root = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).parent / "results"
     known = epochs()
+    base = Path(__file__).parent / "results"
     for folder in sorted(root.glob("*_*")):
+        run = folder.resolve().relative_to(base.resolve()).as_posix()
         traces = list(folder.glob("trace_*.bin"))
-        if not traces or not (folder / "video.csv").exists() or folder.name not in known:
+        if not traces or not (folder / "video.csv").exists() or run not in known:
             continue
-        t0 = known[folder.name]
+        t0 = known[run]
         with (folder / "present.csv").open() as f:
             present = {int(r["id"]): int(r["present_qpc_ns"]) for r in csv.DictReader(f)}
         with (folder / "video.csv").open() as f:

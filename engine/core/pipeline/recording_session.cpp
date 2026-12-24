@@ -655,6 +655,9 @@ void RecordingSession::Impl::capture_loop() {
                 // mistaken for device loss (`DeviceWatcher.OrdinaryFailuresAreNotDeviceLoss`).
                 // Anything that genuinely is device loss reaches the watcher, whose
                 // next poll turns it into a rebuild.
+                if (pipeline && !paused.load(std::memory_order_acquire)) {
+                    pipeline->note_unchanged(timing::qpc_now_ns());
+                }
                 continue;
             }
 
@@ -964,6 +967,10 @@ Result<mux::ValidationReport> RecordingSession::stop() {
         // recording does not exist, and the GUI renders that as "Save failed" over a file
         // the user could have played.
         return impl_->report_for_abandoned_recording(FcError::INTERNAL_INVALID_STATE);
+    }
+    // The sound runs until the pipeline stops, and the picture has to as well.
+    if (!impl_->paused.load(std::memory_order_acquire)) {
+        impl_->pipeline->note_unchanged(timing::qpc_now_ns());
     }
     Result<mux::ValidationReport> report = impl_->pipeline->stop();
 

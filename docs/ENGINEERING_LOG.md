@@ -15,6 +15,110 @@ graded deliverable, not a nicety.
 
 ---
 
+## [BUG-061] On a display above 60 Hz, a fifth of a 60 fps source never reached the file
+
+**Severity:** Critical (11-26% of pictures lost, as many repeated, no counter noticing)   **Found:** 2026-12-24   **Fixed:** 2026-12-24   **Commit:** _this change_
+
+### Symptom
+
+A window presenting 60 numbered pictures a second on a 144 Hz display. The file had exactly 60
+frames a second and lost 11 to 20% of the pictures, with as many shown twice. The engine reported
+0 dropped.
+
+### Investigation
+
+1. A probe with nothing but the capture API in it received 50 to 52 frames a second, and 48 from a
+   144 fps source. With `GraphicsCaptureSession.MinUpdateInterval` at 1 ms: 60 and 144.
+2. Setting that in the engine fixed delivery (47.7 to 63 a second) and **not** the recording: three
+   runs lost 9%, 2% and 26%. The loss had moved to the pacer, which now discarded up to 28% of
+   frames while filling as many empty slots.
+3. A 60 fps source on 144 Hz arrives 13.9 and 20.8 ms apart, never 16.7. When a slot boundary falls
+   inside that spread, two frames in every five round into one slot and leave the next one empty.
+   Whether it does is decided by when the recording started.
+
+### Root cause
+
+Two, one hiding the other. Windows' default `MinUpdateInterval` is 16 ms and was never changed. And
+SPEC.md §7.2's rounding drops the second frame in a slot even when the source has no frames to spare.
+
+### Fix
+
+- `MinUpdateInterval` is set to 1 ms where the property exists.
+- A frame that rounds into a taken slot gets the next one, if the last 16 arrivals were no faster
+  than the grid. Faster sources keep the old rule, which is what spreads their frames evenly.
+
+Alternating runs, three each: 60 fps source on 144 Hz, 20.0% missing before and 5.3, 1.0 and 1.2%
+after; on 60 Hz, 4.2% and 1.5%; a 144 fps source, 20% repeated and 0%. What is left is not the
+pacer's: it emitted no fillers, so Windows delivered some pictures twice.
+
+### Regression test
+
+`FramePacer.ASourceAtTheRecordingsOwnRateKeepsEveryPictureOnAnyDisplay`: seven refresh rates, a
+hundred phases each. The evenness tests for faster sources are unchanged and still pass; a first
+version of the fix applied to every source and they rejected it.
+
+### Lessons
+
+1. **A counter of what we drop cannot see what we are never given.**
+2. **Rerun a changed baseline beside the change.** Fix and baseline measured hours apart looked like
+   a regression (14% to 20%). Alternated, they were identical.
+3. **One lucky run is not a result.** The capture limit alone scored 2% once and 26% once.
+
+---
+
+## [BUG-059] Every filler frame showed the next picture instead of the last one
+
+**Severity:** High (picture runs ahead of the sound by the length of each still period)   **Found:** 2026-12-24   **Fixed:** 2026-12-24   **Commit:** _this change_
+
+### Symptom
+
+Found by profiling, not by a report. With a test window that changes twice a second, 183 of
+186 pictures first appeared in the file *before* they were captured: by a median of 50 to
+217 ms per run, and by 483 ms at worst. Frame count, duration, timestamps and every counter
+were correct.
+
+### Investigation
+
+1. Each picture carries a number, so the file, the window's present log and the engine's trace
+   could be joined picture by picture. "Slots shown early" plus "fillers emitted before it" came
+   to exactly 1 for 183 of 186 pictures: the fillers were carrying the new picture.
+2. In ordinary 60 fps recordings the same data fitted two readings, because one filler at a time
+   looks alike either way. Only the slow source separated them.
+
+### Root cause
+
+`encode_one` converted the frame first, which overwrites the converter's one output texture, and
+then submitted the fillers for the gap *before* it from that same texture. SPEC.md §7.2 says
+"duplicates of the last frame". The code's own comment said the right thing.
+
+Two related losses came from the same place. A frame that lost its slot to an earlier one was
+thrown away even when the very next slot was empty. And nothing filled the timeline after the
+last change, so a recording of a still screen ended before its sound did (573 ms).
+
+### Fix
+
+- The slot is decided first, the fillers go out from the old picture, and only then is the frame
+  converted. The first frame after a device rebuild is the exception: there is no older picture.
+- A frame that loses its slot is kept, unconverted, and shown by the next filler.
+- `VideoPipeline::note_unchanged`: the capture loop reports each 100 ms without a frame, and the
+  fillers go out then. An hour of a still screen used to be one burst at the end, which at stop
+  would have had to finish inside the 30 s finalization deadline.
+
+### Regression tests
+
+`CfrExactnessTest.AFillerRepeatsThePictureBeforeItAndNeverTheOneAfter`,
+`...APictureThatLosesItsSlotIsShownByTheNextFiller`,
+`...AStillScreenIsHeldToTheEndOfTheRecording` (gpu), and `FramePacer.Holding*` (cpu). With the old
+order put back, the first two fail.
+
+### Lessons
+
+1. **Counts and timestamps cannot see content.** Row 7's exactness tests passed throughout. They
+   now read the picture out of every frame.
+2. **A comment that states the intent is not evidence of it.**
+
+---
+
 ## [BUG-058] A rebuild that cannot join its encoder thread abandons it, and the recording stalls for 25 minutes
 
 **Severity:** Critical (85% of a recording's content lost; two writers left on one muxer)   **Found:** 2026-09-08   **Fixed:** _OPEN_   **Commit:** _uncommitted_

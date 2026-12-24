@@ -53,6 +53,8 @@ SCENARIOS: dict[str, Scenario] = {
     "Ddda": Scenario(window=MOTION, trace=True, backend="dda"),
     # Two pictures a second, so almost every frame in the file is a filler: which picture do they show?
     "Slow": Scenario(seconds=30, warmup=10, window=("--fps", "2", "--beep"), trace=True),
+    # A source faster than the recording, as a game is: what do the surplus frames cost?
+    "Fast": Scenario(window=("--fps", "144"), trace=True),
     "H": Scenario(seconds=5, cycles=20, window=MOTION),
     "I": Scenario(seconds=1800, window=MOTION),
 }
@@ -180,6 +182,7 @@ def main() -> int:
     parser.add_argument("--runs", type=int, default=3)
     parser.add_argument("--first", type=int, default=1, help="number the runs from here")
     parser.add_argument("--quick", action="store_true", help="10 s runs, to check the harness and nothing else")
+    parser.add_argument("--seconds", type=float, help="shorten long scenarios to this, for checking one fix")
     parser.add_argument("--engine", type=Path, default=BIN / "framecapture-engine.exe")
     parser.add_argument("--results", type=Path, default=HERE / "results")
     parser.add_argument("--keep", action="store_true", help="keep the recordings")
@@ -203,6 +206,9 @@ def main() -> int:
                 if args.quick:
                     scenario = Scenario(**{**scenario.__dict__, "seconds": min(10, scenario.seconds), "warmup": 5,
                                            "cycles": min(3, scenario.cycles)})  # fmt: skip
+                elif args.seconds:
+                    scenario = Scenario(**{**scenario.__dict__, "seconds": min(args.seconds, scenario.seconds),
+                                           "warmup": min(10, scenario.warmup)})  # fmt: skip
                 print(f"{time.strftime('%H:%M:%S')} {name}_{number}", flush=True)
                 decode(run_one(name, number, args.results, args.engine, scenario), args.keep)
     finally:

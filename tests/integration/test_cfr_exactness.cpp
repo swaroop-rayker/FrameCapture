@@ -55,9 +55,11 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <set>
 #include <thread>
 #include <vector>
@@ -476,6 +478,123 @@ TEST_F(CfrExactnessTest, DroppedFramesCostContentButNeverSlots) {
     // the "repeated frames" defect of row 7 arriving by the opposite route.
     EXPECT_LE(stats.duplicates_emitted, stats.frames_queue_dropped)
         << "more duplicates than lost frames means slots were filled that nothing was missing from";
+}
+
+// ---------------------------------------------------------------------------
+// What a filler shows (SPEC.md §7.2: "duplicates of the last frame")
+// ---------------------------------------------------------------------------
+//
+// Counts and timestamps cannot see this. Until 2026-12-24 every filler carried the *next*
+// picture, because the frame was converted before its gap was filled, and every case above
+// passed (BUG-059). So these read the barcode out of each decoded frame.
+
+/// Records one distinct picture per entry of `slots`, captured at that point on the 60 fps
+/// grid, then holds the last until `hold_until`. Returns the picture shown in each slot.
+void record_at(const AdapterInfo* encoder, const std::filesystem::path& path, const std::vector<double>& slots,
+               double hold_until, std::vector<int>& shown) {
+    ASSERT_NE(encoder, nullptr) << "no adapter reports an H.264 encoder";
+    auto device = fc::test::device_for_adapter(encoder->id);
+    ASSERT_TRUE(device.has_value());
+
+    fc::test::SyntheticSource::Settings source_settings;
+    source_settings.width = kWidth;
+    source_settings.height = kHeight;
+    source_settings.frame_limit = static_cast<int>(slots.size());
+    fc::test::SyntheticSource source;
+    ASSERT_TRUE(source.configure(source_settings).has_value());
+    ASSERT_TRUE(source.start(device.value().device(), fc::capture::CaptureTarget{}).has_value());
+
+    fc::pipeline::PipelineSettings settings;
+    settings.output = path;
+    settings.video.width = kWidth;
+    settings.video.height = kHeight;
+    settings.video.container = fc::config::Container::Mkv;
+    settings.encoder_name = encoder->encode.encoder_name;
+    settings.pool_bind_flags = encoder->encode.nv12_pool_bind_flags;
+    fc::pipeline::VideoPipeline pipeline;
+    ASSERT_TRUE(pipeline.start(device.value().device(), settings).has_value());
+
+    constexpr std::int64_t kStart = 1'000'000'000;
+    const auto at = [](double slot) { return kStart + static_cast<std::int64_t>(slot * 1e9 / 60.0); };
+    // One at a time, so that nothing here is ever dropped by the queue.
+    const auto settle = [&pipeline](std::uint64_t frames) {
+        for (int spins = 0; spins < 2000; ++spins) {
+            const fc::pipeline::PipelineStats stats = pipeline.stats();
+            if (stats.frames_encoded + stats.frames_paced_out >= frames) {
+                return;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds{1});
+        }
+        FAIL() << "the pipeline never took the frame";
+    };
+    std::uint64_t taken = 0;
+    int last_index = -1;
+    for (const double slot : slots) {
+        auto frame = source.acquire(std::chrono::milliseconds{200});
+        ASSERT_TRUE(frame.has_value());
+        fc::capture::CaptureFrame stamped = frame.value();
+        stamped.qpc_ns = at(slot);
+        ASSERT_TRUE(pipeline.submit(stamped).has_value());
+        const int index = static_cast<int>(std::lround(slot));
+        taken += static_cast<std::uint64_t>(std::max(1, index - last_index)); // itself and its fillers
+        last_index = std::max(last_index, index);
+        ASSERT_NO_FATAL_FAILURE(settle(taken));
+        source.release(frame.value());
+    }
+    if (hold_until > 0) {
+        pipeline.note_unchanged(at(hold_until));
+    }
+    const auto report = pipeline.stop();
+    source.stop();
+    ASSERT_TRUE(report.has_value()) << fc::error_name(report.error());
+    ASSERT_TRUE(report.value().valid) << report.value().detail;
+
+    fc::test::DecodedMedia media;
+    fc::test::DecodeOptions options;
+    options.audio = false;
+    fc::test::decode_media(path, options, media);
+    ASSERT_TRUE(media.opened) << media.detail;
+    for (const std::optional<std::uint32_t>& barcode : media.video.barcodes) {
+        shown.push_back(barcode.has_value() ? static_cast<int>(*barcode) : -1);
+    }
+}
+
+TEST_F(CfrExactnessTest, AFillerRepeatsThePictureBeforeItAndNeverTheOneAfter) {
+    std::vector<double> slots;
+    std::vector<int> expected;
+    for (int picture = 0; picture < 12; ++picture) {
+        slots.push_back(picture * 5.0);
+        expected.insert(expected.end(), picture == 11 ? 1 : 5, picture);
+    }
+    std::vector<int> shown;
+    ASSERT_NO_FATAL_FAILURE(record_at(encoding_adapter(), dir_->path() / "fillers.mkv", slots, 0, shown));
+    EXPECT_EQ(shown, expected);
+}
+
+TEST_F(CfrExactnessTest, APictureThatLosesItsSlotIsShownByTheNextFiller) {
+    // Two captures inside one slot, then a gap: what a 144 Hz display does to a 60 fps grid.
+    // Throwing the second away would leave the older picture up for the whole gap.
+    std::vector<double> slots;
+    std::vector<int> expected;
+    for (int pair = 0; pair < 8; ++pair) {
+        slots.push_back(pair * 3.0);
+        slots.push_back((pair * 3.0) + 0.3);
+        expected.push_back(pair * 2);
+        if (pair < 7) {
+            expected.insert(expected.end(), 2, (pair * 2) + 1);
+        }
+    }
+    std::vector<int> shown;
+    ASSERT_NO_FATAL_FAILURE(record_at(encoding_adapter(), dir_->path() / "late.mkv", slots, 0, shown));
+    EXPECT_EQ(shown, expected);
+}
+
+TEST_F(CfrExactnessTest, AStillScreenIsHeldToTheEndOfTheRecording) {
+    std::vector<int> shown;
+    ASSERT_NO_FATAL_FAILURE(record_at(encoding_adapter(), dir_->path() / "still.mkv", {0.0, 1.0}, 90, shown));
+    std::vector<int> expected(90, 1);
+    expected.front() = 0;
+    EXPECT_EQ(shown, expected) << "the video must run as long as the caller says nothing changed";
 }
 
 } // namespace

@@ -331,6 +331,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Smooth recordings on fast displays (BUG-061).** On a 144 Hz display about a fifth of a 60 fps
+  source was missing from the recording, and as much repeated, while the app reported nothing
+  dropped. Now 1 to 5% in the same test. A source faster than 60 fps no longer repeats frames.
+- **Pictures no longer appear early after the screen has been still (BUG-059).** When nothing
+  changed for a while, the recording showed the *next* picture during that time instead of the
+  last one, so slides and documents ran ahead of the sound. Recordings of a still screen now
+  also last exactly as long as their sound.
 - **The menu bar could have started opening empty menus (BUG-054).** Found while testing
   Phase 4's new menus, and latent since the menu bar was first written: the menus had no
   owner, and anything that asked the window what was in one destroyed it. The application

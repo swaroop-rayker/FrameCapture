@@ -28,6 +28,7 @@
 #include <future>
 #include <mutex>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace fc::pipeline {
@@ -37,6 +38,9 @@ using Microsoft::WRL::ComPtr;
 
 /// SPEC.md §9: bounded encoder input queue, capacity 8.
 constexpr std::size_t kEncodeQueueCapacity = 8;
+
+/// One per queued frame, one being converted, and one for `newer_slot`.
+constexpr std::size_t kStagingSlots = kEncodeQueueCapacity + 2;
 
 /// The mux queue can be deeper: the mux thread is allowed to block on disk, and a
 /// packet dropped here is data already spent CPU and GPU time producing.
@@ -60,7 +64,7 @@ constexpr int kFreeSpaceEveryNTicks = 8;
 struct QueuedFrame {
     /// When it was queued. Profiling only; zero otherwise.
     std::int64_t queued_ns = 0;
-    /// Index into the pipeline's staging ring, or -1 for none.
+    /// Index into the pipeline's staging ring, or -1 for "nothing changed up to `qpc_ns`".
     int slot = -1;
     std::int64_t qpc_ns = 0;
 };
@@ -235,6 +239,14 @@ struct VideoPipeline::Impl {
     /// `decide` was reading it, which corrupts the PTS sequence -- the exact defect
     /// rung 3 exists to avoid causing.
     std::atomic<int> requested_fps{0};
+
+    /// What the next filler frame shows, when it is newer than the last picture encoded
+    /// (SPEC.md §7.2: "duplicates of the last frame"): a ring slot whose frame was captured
+    /// inside a grid slot that was already taken. Converted only if a filler needs it, so a
+    /// source faster than the recording costs no extra conversions. -1 for none. Venc thread
+    /// only, and `rebuild_device` while that thread is stopped.
+    int newer_slot = -1;
+
     std::atomic<std::uint64_t> retimes{0};
 
     /// The quality target the ladder wants (SPEC.md §13 rung 2), published the same way
@@ -256,6 +268,11 @@ struct VideoPipeline::Impl {
     /// True when the ladder wanted rung 1's preset step, which nothing in this build
     /// can perform. Latched so the log line is emitted once (BUG-024).
     bool preset_step_reported = false;
+
+    /// The converter's output holds a picture, for a filler to show. False until the first
+    /// conversion, and again after a rebuild has replaced the texture it was in. Venc thread
+    /// only, like `newer_slot`; it sits here because padding counts.
+    bool has_picture = false;
 
     mutable std::mutex health_mutex;
     PipelineHealth health;
@@ -313,6 +330,10 @@ struct VideoPipeline::Impl {
     /// -- both of those objects belong to it (SPEC.md §12).
     void apply_ladder_request();
     [[nodiscard]] Result<void> encode_one(const QueuedFrame& queued);
+    /// Converts a ring slot into the picture the next submission shows, and frees the slot.
+    [[nodiscard]] Result<void> convert_slot(int slot);
+    /// Submits the most recent picture at each of `slots`.
+    [[nodiscard]] Result<void> repeat_picture(const std::vector<std::int64_t>& slots);
     [[nodiscard]] Result<void> submit_with_backpressure(std::int64_t pts);
     void drain_encoder_packets();
 
@@ -462,54 +483,99 @@ Result<void> VideoPipeline::Impl::submit_with_backpressure(std::int64_t pts) {
     return FcError::ENCODE_SUBMIT_FAILED;
 }
 
+Result<void> VideoPipeline::Impl::convert_slot(int slot) {
+    const Result<void> converted = [&] {
+        const perf::Scope span{perf::Stage::ConvertCpu};
+        gpu_convert.begin(context.Get());
+        Result<void> result = converter.convert(context.Get(), ring.at(slot));
+        gpu_convert.end(context.Get());
+        return result;
+    }();
+    ring.release(slot); // done with the staging slot either way
+    if (!converted.has_value()) {
+        const std::lock_guard lock(stats_mutex);
+        ++stats.convert_failures;
+        return converted.error();
+    }
+    has_picture = true;
+    return ok();
+}
+
+Result<void> VideoPipeline::Impl::repeat_picture(const std::vector<std::int64_t>& slots) {
+    if (slots.empty()) {
+        return ok();
+    }
+    if (newer_slot >= 0) {
+        // A failure leaves the older picture in place, which is still the right thing to
+        // repeat; `convert_slot` has counted it.
+        static_cast<void>(convert_slot(std::exchange(newer_slot, -1)));
+    }
+    for (const std::int64_t pts : slots) {
+        FC_TRY(submit_with_backpressure(pts));
+        const std::lock_guard lock(stats_mutex);
+        ++stats.frames_encoded;
+        ++stats.duplicates_emitted;
+    }
+    return ok();
+}
+
 Result<void> VideoPipeline::Impl::encode_one(const QueuedFrame& queued) {
     // Before `pacer.decide`, on the only thread allowed to touch the pacer or the
     // encoder.
     apply_ladder_request();
 
-    ID3D11Texture2D* source = ring.at(queued.slot);
+    if (queued.slot < 0) {
+        // The screen has not changed. Its fillers go out now rather than when it next does.
+        return has_picture ? repeat_picture(pacer.hold(queued.qpc_ns)) : ok();
+    }
 
     if (perf::enabled()) {
         perf::record(perf::Stage::EncodeWait, queued.queued_ns, timing::qpc_now_ns() - queued.queued_ns);
     }
-    const Result<void> converted = [&] {
-        const perf::Scope span{perf::Stage::ConvertCpu};
-        gpu_convert.begin(context.Get());
-        Result<void> result = converter.convert(context.Get(), source);
-        gpu_convert.end(context.Get());
-        return result;
-    }();
-    ring.release(queued.slot); // done with the staging slot either way
-    if (!converted.has_value()) {
-        const std::lock_guard lock(stats_mutex);
-        ++stats.convert_failures;
-        return converted.error();
+
+    // With nothing older to show -- the first frame, or the first after a device rebuild --
+    // this picture also has to fill whatever gap comes before it.
+    const bool nothing_older = !has_picture;
+    if (nothing_older) {
+        FC_TRY(convert_slot(queued.slot));
     }
 
     const timing::PacingDecision decision = pacer.decide(queued.qpc_ns);
     perf::record(perf::Stage::Pace, queued.qpc_ns, 0,
                  decision.drop ? -1 : static_cast<std::int64_t>(decision.duplicate_pts.size()));
     if (decision.drop) {
+        // Shown by the next filler, unless it was captured during a pause.
+        if (decision.excised) {
+            ring.release(nothing_older ? -1 : queued.slot);
+            has_picture = !nothing_older;
+        } else if (!nothing_older) {
+            ring.release(std::exchange(newer_slot, queued.slot));
+        }
         const std::lock_guard lock(stats_mutex);
         ++stats.frames_paced_out;
         return ok();
     }
 
-    // Duplicates first, then the frame itself, so PTS reaches the encoder in
-    // order. Each duplicate re-submits the same NV12 texture with the timestamp of
-    // the slot it fills -- SPEC.md §7.2: the duplicate is deliberate and its PTS is
-    // the grid's, not the capture clock's.
-    for (const std::int64_t duplicate_pts : decision.duplicate_pts) {
-        FC_TRY(submit_with_backpressure(duplicate_pts));
-    }
-    FC_TRY(submit_with_backpressure(decision.pts));
+    // Fillers first, then the frame itself, so PTS reaches the encoder in order -- and
+    // **before the frame is converted**, because conversion overwrites the picture they
+    // show. Each carries the timestamp of the slot it fills, not the capture clock's.
+    const Result<void> filled = repeat_picture(decision.duplicate_pts);
+    ring.release(std::exchange(newer_slot, -1)); // this frame is newer still
 
+    Result<void> converted = ok();
+    if (!nothing_older) {
+        converted = convert_slot(queued.slot);
+    }
+    FC_TRY(filled);
+
+    // Submitted even if the conversion failed. The pacer has given this slot away, and the
+    // previous picture in it is a repeated frame where nothing at all would be a hole.
+    FC_TRY(submit_with_backpressure(decision.pts));
     {
         const std::lock_guard lock(stats_mutex);
-        stats.frames_encoded += 1 + decision.duplicate_pts.size();
-        stats.duplicates_emitted += decision.duplicate_pts.size();
+        ++stats.frames_encoded;
     }
-    return ok();
+    return converted;
 }
 
 void VideoPipeline::Impl::evaluate_health(int tick) {
@@ -959,6 +1025,7 @@ Result<void> VideoPipeline::start(ID3D11Device* device, const PipelineSettings& 
     // recorded, and the recording would then wait forever for an audio packet that
     // had already arrived.
     impl_->pacer = timing::Pacer{settings.video.fps};
+    impl_->has_picture = false;
     // Re-attached after the assignment above, which replaces the pacer wholesale and
     // would otherwise leave it with no clock on the second recording of a process.
     impl_->pause_clock.reset();
@@ -1202,7 +1269,7 @@ Result<void> VideoPipeline::submit(const capture::CaptureFrame& frame) {
     if (!impl_->ring.created()) {
         // Sized one deeper than the queue so a slot is available for the frame
         // being copied while the queue is completely full.
-        FC_TRY(impl_->ring.create(impl_->device.Get(), desc, kEncodeQueueCapacity + 1));
+        FC_TRY(impl_->ring.create(impl_->device.Get(), desc, kStagingSlots));
     } else if (!impl_->ring.matches(desc)) {
         // SPEC.md §14.3 routes a resolution change to the resize policy; silently
         // scaling here would be the wrong answer.
@@ -1273,6 +1340,14 @@ Result<void> VideoPipeline::submit(const capture::CaptureFrame& frame) {
     return ok();
 }
 
+void VideoPipeline::note_unchanged(std::int64_t qpc_ns) {
+    // Only into an empty queue. A frame waiting there will fill the gap itself, and this must
+    // never be what pushes one out.
+    if (impl_->running.load(std::memory_order_acquire) && impl_->encode_queue.size() == 0) {
+        static_cast<void>(impl_->encode_queue.push(QueuedFrame{.qpc_ns = qpc_ns}));
+    }
+}
+
 Result<void> VideoPipeline::rebuild_device(ID3D11Device* device, const std::string& encoder_name,
                                            std::uint32_t pool_bind_flags) {
     if (device == nullptr || encoder_name.empty()) {
@@ -1311,6 +1386,8 @@ Result<void> VideoPipeline::rebuild_device(ID3D11Device* device, const std::stri
     const int reorder_depth = std::max(0, impl_->settings.video.max_b_frames);
     impl_->encoder.reset();
     impl_->ring.reset();
+    impl_->has_picture = false;
+    impl_->newer_slot = -1;
     impl_->gpu_copy.reset();
     impl_->gpu_convert.reset();
     impl_->converter = color::Nv12Converter{};

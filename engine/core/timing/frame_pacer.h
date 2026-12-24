@@ -20,6 +20,8 @@
 
 #include "core/timing/pause_clock.h"
 
+#include <array>
+#include <cstddef>
 #include <cstdint>
 #include <vector>
 
@@ -36,6 +38,10 @@ struct PacingDecision {
     /// one would collide with an already-emitted PTS. SPEC.md §7.2 "source outran
     /// the cap".
     bool drop = false;
+
+    /// Dropped because it was captured inside a paused span (SPEC.md §7.5). Unlike a frame
+    /// that merely lost its slot, its picture must never be shown.
+    bool excised = false;
 
     /// PTS of the frame itself, in `1/kVideoTimebaseDen` units. Meaningless when
     /// `drop` is true.
@@ -129,7 +135,20 @@ public:
     void start(std::int64_t t0_ns) noexcept;
 
     /// Decides what to emit for a frame captured at `qpc_ns`.
+    ///
+    /// A frame that rounds into a slot already taken gets the next one, provided the source is
+    /// not outrunning the grid. SPEC.md §7.2 drops it; see the amendment there for why that
+    /// lost up to a quarter of a 60 fps source on a display above 60 Hz.
     [[nodiscard]] PacingDecision decide(std::int64_t qpc_ns);
+
+    /// The slots that nothing will claim, given that no frame was captured up to `qpc_ns`.
+    ///
+    /// Returns the PTS of a duplicate of the last frame for each. Only slots *before* the one
+    /// `qpc_ns` maps to, so a frame captured from now on never finds its slot taken.
+    ///
+    /// Without this a still screen is filled when it next changes, which is one long burst
+    /// after an hour of nothing and never at all if the recording is stopped first.
+    [[nodiscard]] std::vector<std::int64_t> hold(std::int64_t qpc_ns);
 
     /// Changes the frame rate mid-recording without breaking the timeline
     /// (SPEC.md §13 rung 3 halves the capture rate to 30 fps and keeps the CFR
@@ -240,7 +259,8 @@ public:
         return reserved_;
     }
 
-    /// Largest `|staleness_ns|` seen. Bounded by half a slot by construction, so a
+    /// Largest `|staleness_ns|` seen. Bounded by half a slot, or by one and a half when a
+    /// frame that missed its slot was given the next (see `decide`). Beyond half a slot, a
     /// value near that bound means the source is running at or below the target
     /// rate and the pacer is showing whatever it last had.
     [[nodiscard]] std::int64_t worst_staleness_ns() const noexcept {
@@ -260,6 +280,15 @@ public:
     }
 
 private:
+    /// Notes this frame's arrival and says whether the source has recently been faster than
+    /// the grid.
+    [[nodiscard]] bool outrunning_grid(std::int64_t timeline_qpc_ns) noexcept;
+
+    /// About a quarter of a second at 60 fps.
+    static constexpr std::size_t kRecentFrames = 16;
+    std::array<std::int64_t, kRecentFrames> recent_ns_{};
+    std::size_t recent_count_ = 0;
+
     int fps_ = 60;
     std::int64_t t0_ns_ = 0;
     std::int64_t last_index_ = -1;
