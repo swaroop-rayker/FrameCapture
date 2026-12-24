@@ -113,6 +113,27 @@ if(MSVC)
     target_compile_options(fc_gui_host PRIVATE /W4 /permissive- /WX)
 endif()
 
+# The two halves of a profiling run (perf/PLAN.md). Not tests: `perf/run.ps1` drives them.
+# Separate processes so neither one's cost is charged to the engine being measured.
+add_executable(fc_perf_window tools/perf_window/main.cpp)
+target_link_libraries(fc_perf_window PRIVATE FrameCapture::core d3d11.lib d3dcompiler.lib dxgi.lib ole32.lib)
+add_executable(fc_perf_decode tools/perf_decode/main.cpp)
+target_link_libraries(fc_perf_decode PRIVATE FrameCapture::core fc_synthetic_source)
+add_executable(fc_perf_wgc_probe tools/perf_wgc_probe/main.cpp)
+target_link_libraries(fc_perf_wgc_probe PRIVATE FrameCapture::core d3d11.lib windowsapp.lib)
+add_executable(fc_perf_audio_probe tools/perf_audio_probe/main.cpp)
+target_link_libraries(fc_perf_audio_probe PRIVATE FrameCapture::core ole32.lib)
+add_executable(fc_perf_dda_probe tools/perf_dda_probe/main.cpp)
+target_link_libraries(fc_perf_dda_probe PRIVATE FrameCapture::core d3d11.lib dxgi.lib)
+set_target_properties(fc_perf_window fc_perf_decode fc_perf_wgc_probe fc_perf_audio_probe fc_perf_dda_probe PROPERTIES FOLDER "perf")
+if(MSVC)
+    target_compile_options(fc_perf_window PRIVATE /W4 /permissive- /WX)
+    target_compile_options(fc_perf_decode PRIVATE /W4 /permissive- /WX)
+    target_compile_options(fc_perf_wgc_probe PRIVATE /W4 /permissive- /WX)
+    target_compile_options(fc_perf_audio_probe PRIVATE /W4 /permissive- /WX)
+    target_compile_options(fc_perf_dda_probe PRIVATE /W4 /permissive- /WX)
+endif()
+
 add_executable(fc_gpu_tests
     fixtures/decoded_media.cpp
     fixtures/decoded_media.h

@@ -1,0 +1,6 @@
+shared device: 363 frames acquired, 249 Flush calls, ms p50 12.473 p95 28.639 p99 47.035 max 51.226
+separate device: 361 frames acquired, 490 Flush calls, ms p50 0.018 p95 0.048 p99 0.077 max 0.222
+shared device: 362 frames acquired, 248 Flush calls, ms p50 11.648 p95 29.107 p99 34.024 max 70.081
+separate device: 361 frames acquired, 498 Flush calls, ms p50 0.018 p95 0.049 p99 0.073 max 0.116
+shared device: 363 frames acquired, 247 Flush calls, ms p50 12.718 p95 28.668 p99 33.888 max 40.444
+separate device: 360 frames acquired, 469 Flush calls, ms p50 0.017 p95 0.048 p99 0.062 max 0.079

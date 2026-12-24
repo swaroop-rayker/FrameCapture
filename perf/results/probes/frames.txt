@@ -1,0 +1,9 @@
+Dtrace_1: 1043 pictures missing; pacer discarded 2, so about 1041 never came from Windows
+Dtrace_2: 1112 pictures missing; pacer discarded 196, so about 916 never came from Windows
+Dtrace_3: 991 pictures missing; pacer discarded 1, so about 990 never came from Windows
+G60_1: 163 pictures missing; pacer discarded 45, so about 118 never came from Windows
+G60_2: 124 pictures missing; pacer discarded 48, so about 76 never came from Windows
+G60_3: 132 pictures missing; pacer discarded 63, so about 69 never came from Windows
+Slow_1: 62 of 62 pictures first appear in their fillers; shown early by ms: median 217 max 483
+Slow_2: 61 of 62 pictures first appear in their fillers; shown early by ms: median 50 max 450
+Slow_3: 60 of 62 pictures first appear in their fillers; shown early by ms: median 67 max 467

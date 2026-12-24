@@ -4,6 +4,7 @@
 #include "core/gpu/encoder_probe.h"
 #include "core/logging/logger.h"
 #include "core/timing/frame_pacer.h"
+#include "core/util/perf_trace.h"
 
 #include <windows.h>
 // Must follow windows.h.
@@ -110,6 +111,7 @@ private:
 
     std::string encoder_name_;
     ComPtr<ID3D11DeviceContext> context_;
+    perf::GpuTimer gpu_copy_{perf::Stage::GpuPoolCopy};
     std::uint64_t submitted_ = 0;
     std::uint64_t received_ = 0;
     bool flushed_ = false;
@@ -542,7 +544,9 @@ Result<void> H264Encoder::submit_hardware(ID3D11Texture2D* nv12, std::int64_t pt
     // (SPEC.md §9). It is not free, and eliminating it by converting straight into
     // the pool slice is now possible (BUG-001 follow-up proved the pool accepts
     // UNORDERED_ACCESS); that is a measured optimisation, not a correctness fix.
+    gpu_copy_.begin(context_.Get());
     context_->CopySubresourceRegion(destination, slice, 0, 0, 0, nv12, 0, nullptr);
+    gpu_copy_.end(context_.Get());
 
     frame_->pts = pts;
 

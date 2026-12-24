@@ -1,0 +1,3 @@
+command round trip: n 100, ms p50 314.9 p95 488.4 max 499.1
+pipe write alone: n 100, ms p50 314.2 p95 487.8 max 498.6
+write released within this many ms of an engine event: p50 0.03 max 0.06

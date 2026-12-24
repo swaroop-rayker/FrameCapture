@@ -22,3 +22,10 @@ __pycache__/
 *.user
 CMakeUserPresets.json
 Thumbs.db
+
+# Profiling traces: hundreds of MB each. The CSV/JSON beside them is committed.
+/perf/results/**/*.etl
+/perf/results/**/*.bin
+/perf/results/**/*.fcrecover
+/perf/results/**/*.mp4
+/perf/results/**/*.mkv
