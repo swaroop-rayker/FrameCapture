@@ -9,6 +9,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **FrameCapture has a licence: GPL-2.0-or-later.** It links x264, which is GPL, so that it can
+  still record when every hardware encoder fails.
+
+- **A README, and three more documents that were missing (M10).** `README.md` says what
+  FrameCapture is, what it deliberately refuses to do, what the machine needs, and how to
+  build it in four commands. `docs/ARCHITECTURE.md` is the map: the two processes and why
+  there are two, what each subsystem owns, how a frame and a sound get from the screen to
+  the file, every thread and what it may and may not block on, and the state machines for
+  recording, degradation and device loss. `docs/PERFORMANCE.md` collects every measured
+  number in one place with the test that produced it beside it — and a section naming the
+  budgets that have **no** measurement behind them yet, which is the half of a performance
+  document that usually goes unwritten. `docs/CONTRIBUTING.md` is the code style, the
+  rules that are not style, and the checklist for a change.
+
+  Three documents also disagreed with the code and now do not: the build guide claimed the
+  GUI did not exist, the developer launch script said the same in its own help text, and
+  the acceptance matrix said the soak tests were unwritten after they were written.
+
+- **A performance profiling kit, for developers.** `perf/run.ps1` drives the real app through
+  repeatable scenarios and rebuilds the results table; `perf/REPORT.md` is the first report.
+  Setting `FC_PERF_TRACE` to a folder makes the engine write its stage timings there after a
+  recording. It is off by default, and nothing changes for anyone who does not set it.
+
+- **FrameCapture starts from one click.** `scripts/install-local.ps1` puts a FrameCapture
+  icon on the desktop and in the Start menu. No terminal and no administrator rights;
+  `-Uninstall` removes it and leaves settings and recordings alone. It also means Norton
+  should examine the program once per update instead of once per rebuild.
+
+- **A check that the interface and the engine still speak the same language (M10).** The
+  two halves of FrameCapture are separate programs that talk over a pipe, and each keeps
+  its own copy of the vocabulary. If one is renamed and the other is not, nothing crashes
+  — a feature just quietly stops working. A new test keeps a third copy that neither side
+  owns and fails if any of them disagree, so a rename has to be a decision rather than an
+  accident.
+
 - **Groundwork for the on-screen recording controls (M9.6 Phase 0).** Nothing user-visible
   yet — this is the plumbing the floating pill, the toast notifications and the custom
   hotkeys are built on, landed and verified first because one part of it could have

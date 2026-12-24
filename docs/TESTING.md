@@ -24,6 +24,7 @@ which is why the split is a rule rather than an optimisation, and why
 | GPU, one process | `build\windows-msvc-release\bin\fc_gpu_tests.exe` | the rig |
 | Python, hardware-free | `pytest gui/tests -m "not engine"` | anywhere |
 | Python, engine-backed | `pytest gui/tests -m engine` | the rig |
+| Protocol schema (golden file) | `pytest gui/tests/test_protocol_schema.py` | anywhere |
 | Chaos | `fc_gpu_tests.exe --gtest_filter=ChaosTest.*` | the rig |
 | Soak | `fc_gpu_tests.exe --gtest_filter=SoakTest.*` | the rig |
 | Everything | `ctest --preset windows-msvc-release --output-on-failure` | the rig |
@@ -202,8 +203,8 @@ open and the next run inherits it.
 | Workflow | Trigger | Runner | What |
 |---|---|---|---|
 | `ci.yml` | PR, push to `main` | `windows-latest` | gates, lint, build, CPU tier, hardware-free pytest |
-| `gpu.yml` | nightly 03:00 UTC, manual | the rig | both tiers, both GPU forms, all of pytest |
-| `soak.yml` | Sunday 04:00 UTC, manual | the rig | the long forms |
+| `gpu.yml` | manual (no runner registered) | the rig | both tiers, both GPU forms, all of pytest |
+| `soak.yml` | manual (no runner registered) | the rig | the long forms |
 
 ### 5.1 `lint.ps1 -Strict`
 
@@ -221,11 +222,8 @@ failure. Measured on the reference rig: with `build/tidy/compile_commands.json` 
 
 `scripts/pr-gates.ps1`, run by `ci.yml`'s `gates` job:
 
-- **LICENSE must exist.** CLAUDE.md §9 records that libx264 is in, `--enable-gpl` is set,
-  and the distributed binary is therefore GPLv2. **This gate fails today**, and that is
-  the gate working rather than a bug in it: the licence decision is the owner's, and the
-  obligation is already incurred. It is not asking for a file to be invented to make it
-  green.
+- **LICENSE must exist.** libx264 is in, so the distributed binary is GPL and must say so. The
+  project is GPL-2.0-or-later (owner's decision, 2026-12-24).
 - **Documentation pairs.** A change that adds a config key must touch `docs/CONFIG.md`; one
   that adds an `FcError` must touch `docs/ERROR_CODES.md` (CLAUDE.md §10, SPEC.md §22).
 
@@ -250,14 +248,14 @@ job, and CI that slow is CI nobody waits for — which is worse than no CI.
 so both belong in the key; without `ports/**`, editing the whitelist would silently restore
 the previous build's FFmpeg.
 
-> **Cold and warm build times: not yet measured.**
+> **Cold: Configure 981 s and 924 s** (runs 34217354528 and 34194850865, 2026-09-08).
+> **Warm: not yet measured.**
 >
-> The plan asks for both to be recorded here, and an unmeasured cache is a cache nobody
-> notices has stopped working. Neither number exists yet because no workflow run has
-> happened — the workflows are written and locally verified but have never been pushed.
->
-> Record them here after the first two runs on `main`: the first is cold, the second is
-> warm. If the warm number ever approaches the cold one, the key has stopped matching.
+> Both of those runs were cold because nothing had ever been cached. `actions/cache` saves
+> only when its job succeeds, and none had: both of these failed at Lint, which itself took
+> 2166 s and 1978 s. The cache
+> is now saved straight after Configure. Record the warm number after the first run that
+> restores it; if it ever approaches the cold one, the key has stopped matching.
 
 If the cache outgrows the 10 GB per-repository limit, the upgrade is vcpkg's
 NuGet/GitHub Packages binary-cache backend. It needs a token; the files backend does not,
@@ -275,7 +273,22 @@ this; they are the useful part of the log.
 `docs/ACCEPTANCE.md` maps SPEC.md §20's failure-mode rows to what was actually measured,
 and is where a row's evidence lives once its test is green.
 
-The most recent full run on the reference rig, for comparison:
+The most recent full run on the reference rig, for comparison — **2026-09-10**, the first
+unfiltered GPU tier since the chaos, soak and golden-file cases landed:
+
+| Gate | Result | Time |
+|---|---|---|
+| CPU tier | 434/434 | 78.7 s |
+| GPU tier (ctest) | **202/202** | 861.0 s |
+| pytest, hardware-free | **325/325** | 39.9 s |
+| pytest, engine-backed | 17/17 | 96.7 s |
+| `lint.ps1 -Strict` | clean — 130 C++, 48 Python | — |
+
+The GPU tier grew by three (`ChaosTest` ×2, `SoakTest` ×1) and by 81 s: chaos took 38.3 s
+at its routine 30 s form and soak 121.8 s at its 120 s default. pytest grew by 13, the
+golden-file protocol-schema cases.
+
+The previous run, for the shape of the change:
 
 | Gate | Result | Time |
 |---|---|---|
@@ -284,6 +297,10 @@ The most recent full run on the reference rig, for comparison:
 | GPU tier (one process) | 198 passed, 1 skipped, 0 failed | 619.3 s |
 | pytest, hardware-free | 306/306 | 33.1 s |
 | pytest, engine-backed | 17/17 | 94.9 s |
+
+**The one-process form has not been re-run since**, and it is the stricter one — it is
+where roughly twenty device rebuilds in a single process have left `fc_gpu_tests.exe`
+unreapable and holding its own binary locked.
 
 The single skip is `FinalizeThroughputTest.MeasureAGivenFile`, a measurement tool that
 needs a file named on the command line and skips itself without one. It is not a test that

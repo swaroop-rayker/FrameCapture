@@ -1,0 +1,14 @@
+percent of one core over 30 s; total 11.43
+  3.69  fc-aenc
+  3.01  fc-venc
+  2.39  (unnamed: Windows or driver)
+  0.62  fc-preview
+  0.47  fc-mux
+  0.42  fc-capture
+  0.36  fc-audio
+  0.16  capture
+  0.10  fc-silence
+  0.05  fc-heartbeat
+  0.05  fc-stats
+  0.05  fc-watchdog
+  0.05  fc-session-watch

@@ -6,6 +6,7 @@
 #include "core/logging/logger.h"
 #include "core/mux/segment_planner.h"
 #include "core/timing/qpc_clock.h"
+#include "core/util/perf_trace.h"
 #include "core/util/thread_utils.h"
 #include "core/util/worker.h"
 
@@ -658,6 +659,10 @@ void RecordingSession::Impl::capture_loop() {
             }
 
             frames_captured.fetch_add(1, std::memory_order_relaxed);
+            if (perf::enabled()) {
+                const auto stamped = static_cast<std::int64_t>(frame.value().qpc_ns);
+                perf::record(perf::Stage::CaptureWait, stamped, timing::qpc_now_ns() - stamped);
+            }
 
             // SPEC.md §7.5's capture row: "Keep the session open, stop submitting
             // frames." The backend is deliberately still acquiring and releasing --
@@ -685,6 +690,7 @@ void RecordingSession::Impl::capture_loop() {
             // user the screen had stopped changing, which is a lie the status panel is
             // explicitly forbidden to tell (§16.5) and the surface should not tell either.
             if (preview_active != nullptr) {
+                const perf::Scope span{perf::Stage::PreviewOffer};
                 preview_active->offer(frame.value().texture, static_cast<std::int64_t>(frame.value().qpc_ns));
             }
             capture->release(frame.value());

@@ -4,6 +4,7 @@
 #include "core/error/hresult.h"
 #include "core/logging/logger.h"
 #include "core/util/com_apartment.h"
+#include "core/util/perf_trace.h"
 #include "core/util/thread_utils.h"
 
 #include <windows.h>
@@ -271,6 +272,7 @@ Result<void> WgcCapture::start(ID3D11Device* device, const CaptureTarget& target
             pool.FrameArrived([this](const wgc_ns::Direct3D11CaptureFramePool& sender, const auto&) {
                 // SPEC.md §4.2: acquire, get the texture, enqueue, return. No
                 // conversion, no encoding, no disk, no logging above TRACE.
+                perf::Scope span{perf::Stage::CaptureCallback};
                 auto frame = sender.TryGetNextFrame();
                 if (frame == nullptr) {
                     return;
@@ -286,6 +288,10 @@ Result<void> WgcCapture::start(ID3D11Device* device, const CaptureTarget& target
                 out.texture->GetDesc(&desc);
 
                 out.qpc_ns = qpc_now_ns();
+                if (perf::enabled()) {
+                    // `SystemRelativeTime` is QPC in 100 ns units: when the compositor made the frame.
+                    span.value = static_cast<std::int64_t>(out.qpc_ns) - (frame.SystemRelativeTime().count() * 100);
+                }
                 out.sequence = impl_->sequence.fetch_add(1, std::memory_order_relaxed);
                 out.adapter = impl_->adapter;
                 out.dxgi_format = static_cast<std::uint32_t>(desc.Format);

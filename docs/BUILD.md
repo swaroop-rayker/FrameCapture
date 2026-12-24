@@ -1,11 +1,10 @@
 # Building FrameCapture
 
-> **Scope.** This document currently covers what exists: the C++ engine through
-> milestone M0a. Sections for the Python GUI (`pytest gui/tests`), `run-dev.ps1`,
-> `package.ps1` and the installer are absent because those scripts do not exist
-> yet — they land with their milestones. Per SPEC.md §22 this file is a merge gate:
-> if you add a build step or hit a new build failure, it goes here in the same
-> commit.
+> **Scope.** This document covers building the C++ engine and the Python GUI, and
+> every build failure hit on this project so far. **`package.ps1` and the installer
+> are still absent**, so there is nothing to document yet. Per SPEC.md §22 this file
+> is a merge gate: if you add a build step or hit a new build failure, it goes here
+> in the same commit.
 
 Windows only (SPEC.md §2.2 item 2). There is no Linux or macOS build to fix.
 
@@ -298,3 +297,34 @@ binary, so changing it *must* rebuild. Just know that touching the whitelist is 
 | Full reset | remove `build\` and `vcpkg\`, then re-run `bootstrap.ps1` |
 
 `build/` and `vcpkg/` are both gitignored; neither is ever committed.
+
+---
+
+## 6. Running it from an icon, and antivirus scans
+
+```powershell
+.\scripts\install-local.ps1             # desktop and Start menu icons
+.\scripts\install-local.ps1 -Uninstall  # removes them; settings and recordings stay
+```
+
+Re-run it after a build you want to use day to day. Close FrameCapture first.
+
+### Why Norton holds the app at start-up
+
+Norton 360 runs an unsigned program it has not seen before in its sandbox before letting it
+start. Its log on the reference rig
+(`C:\ProgramData\Norton\Antivirus\log\detections.log`) records this for
+`framecapture-engine.exe` six times between 2026-08-04 and 2026-09-17. The five that were
+traced to a finish took **25.3 to 26.4 seconds** each.
+
+A rebuild produces a different file, so it is a new program to Norton. That is why the icon
+runs a copy that changes only when you re-run the script.
+
+| Remedy | Effect | Cost |
+| --- | --- | --- |
+| `install-local.ps1` | expected: one scan per installed update | none |
+| Exclude the install folder in Norton | no scans of that folder | Norton stops checking anything placed there. Exclude `%LOCALAPPDATA%\Programs\FrameCapture` only, never the repository |
+| Sign the engine with a certificate from a public authority | lets reputation carry across builds | a paid certificate; a self-signed one does not help |
+
+The exclusion is a security setting, so it is yours to make: *Settings → Antivirus → Scans
+and Risks → Exclusions*. Menu names vary between Norton versions.

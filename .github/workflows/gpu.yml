@@ -27,8 +27,12 @@
 name: GPU tier
 
 on:
-  schedule:
-    - cron: '0 3 * * *'
+  # No schedule while no runner is registered. Scheduled runs with nothing to pick them up
+  # sat queued for a day or two and were then cancelled, until GitHub disabled the
+  # workflow for inactivity in November 2026. Restore the cron below together with a
+  # runner, and not before.
+  # schedule:
+  #   - cron: '0 3 * * *'
   workflow_dispatch:
 
 concurrency:
@@ -51,7 +55,7 @@ jobs:
         run: git config --global core.autocrlf input
 
       - name: Check out
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Bootstrap
         shell: pwsh
@@ -98,7 +102,7 @@ jobs:
 
       - name: Upload logs
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: gpu-test-logs
           path: |

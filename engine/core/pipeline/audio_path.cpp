@@ -5,6 +5,7 @@
 #include "core/logging/logger.h"
 #include "core/timing/qpc_clock.h"
 #include "core/util/bounded_queue.h"
+#include "core/util/perf_trace.h"
 #include "core/util/thread_utils.h"
 #include "core/util/worker.h"
 
@@ -686,7 +687,11 @@ void AudioEncodePath::Impl::aenc_loop() {
     set_thread_name(settings.thread_label.empty() ? std::string{"fc-aenc"} : settings.thread_label);
     try {
         while (auto item = queue.pop()) {
-            process(*item);
+            {
+                perf::Scope span{perf::Stage::AudioEncode};
+                span.value = perf::enabled() ? static_cast<std::int64_t>(queue.size()) : 0;
+                process(*item);
+            }
             pool.release(std::move(item->bytes));
         }
     } catch (const std::exception& e) { // FC_THREAD_ENTRY

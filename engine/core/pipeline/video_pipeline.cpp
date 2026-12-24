@@ -11,6 +11,7 @@
 #include "core/timing/session_epoch.h"
 #include "core/util/atomic_write.h"
 #include "core/util/bounded_queue.h"
+#include "core/util/perf_trace.h"
 #include "core/util/thread_utils.h"
 #include "core/util/worker.h"
 
@@ -57,6 +58,8 @@ constexpr int kFreeSpaceEveryNTicks = 8;
 
 /// One captured frame in flight between the capture thread and the venc thread.
 struct QueuedFrame {
+    /// When it was queued. Profiling only; zero otherwise.
+    std::int64_t queued_ns = 0;
     /// Index into the pipeline's staging ring, or -1 for none.
     int slot = -1;
     std::int64_t qpc_ns = 0;
@@ -166,6 +169,10 @@ struct VideoPipeline::Impl {
     std::unique_ptr<mux::Muxer> muxer = std::make_unique<mux::Muxer>();
     timing::Pacer pacer;
     StagingRing ring;
+
+    /// Profiling only (`FC_PERF_TRACE`). One per thread that issues the work.
+    perf::GpuTimer gpu_copy{perf::Stage::GpuStagingCopy};
+    perf::GpuTimer gpu_convert{perf::Stage::GpuConvert};
 
     // --- SPEC.md §11 segmentation ------------------------------------------
     /// Default-constructed, and a default `SegmentPlanner` never splits -- CLAUDE.md hard
@@ -420,6 +427,7 @@ void VideoPipeline::Impl::drain_encoder_packets() {
         if (!packet.has_value()) {
             return; // encoder wants more input, or the stream is drained
         }
+        const perf::Scope span{perf::Stage::MuxPush};
         mux_queue.push(std::move(*packet));
     }
 }
@@ -433,6 +441,9 @@ Result<void> VideoPipeline::Impl::submit_with_backpressure(std::int64_t pts) {
     // Bounded, because a genuinely wedged encoder must surface as an error rather
     // than as a silent spin on the venc thread.
     constexpr int kMaxAttempts = 64;
+
+    perf::Scope span{perf::Stage::EncodeSubmit};
+    span.value = pts;
 
     for (int attempt = 0; attempt < kMaxAttempts; ++attempt) {
         const Result<void> submitted = encoder->submit(converter.output(), pts);
@@ -458,7 +469,16 @@ Result<void> VideoPipeline::Impl::encode_one(const QueuedFrame& queued) {
 
     ID3D11Texture2D* source = ring.at(queued.slot);
 
-    const Result<void> converted = converter.convert(context.Get(), source);
+    if (perf::enabled()) {
+        perf::record(perf::Stage::EncodeWait, queued.queued_ns, timing::qpc_now_ns() - queued.queued_ns);
+    }
+    const Result<void> converted = [&] {
+        const perf::Scope span{perf::Stage::ConvertCpu};
+        gpu_convert.begin(context.Get());
+        Result<void> result = converter.convert(context.Get(), source);
+        gpu_convert.end(context.Get());
+        return result;
+    }();
     ring.release(queued.slot); // done with the staging slot either way
     if (!converted.has_value()) {
         const std::lock_guard lock(stats_mutex);
@@ -467,6 +487,8 @@ Result<void> VideoPipeline::Impl::encode_one(const QueuedFrame& queued) {
     }
 
     const timing::PacingDecision decision = pacer.decide(queued.qpc_ns);
+    perf::record(perf::Stage::Pace, queued.qpc_ns, 0,
+                 decision.drop ? -1 : static_cast<std::int64_t>(decision.duplicate_pts.size()));
     if (decision.drop) {
         const std::lock_guard lock(stats_mutex);
         ++stats.frames_paced_out;
@@ -824,7 +846,15 @@ void VideoPipeline::Impl::mux_loop() {
                 }
             }
 
-            const Result<void> written = muxer->write(std::move(*packet));
+            const Result<void> written = [&] {
+                perf::Scope span{perf::Stage::MuxWrite};
+                span.value = packet->audio ? -1 : packet_pts_ns(*packet);
+                return muxer->write(std::move(*packet));
+            }();
+            if (perf::enabled()) {
+                perf::record(perf::Stage::MuxDepth, timing::qpc_now_ns(), 0,
+                             static_cast<std::int64_t>(mux_queue.size()));
+            }
             if (!written.has_value()) {
                 FC_LOG_ERROR(Subsystem::Mux, "packet write failed", LogFields{}.add_error(written.error()));
                 continue;
@@ -1202,12 +1232,15 @@ Result<void> VideoPipeline::submit(const capture::CaptureFrame& frame) {
             // Audio has not arrived yet. Dropping rather than pacing against a
             // provisional epoch: a PTS already emitted cannot be re-timed once the
             // real epoch is known.
+            perf::record(perf::Stage::AwaitingAudio, static_cast<std::int64_t>(frame.qpc_ns), 0);
             const std::lock_guard stats_lock(impl_->stats_mutex);
             ++impl_->stats.frames_awaiting_epoch;
             return ok();
         }
     }
 
+    perf::Scope span{perf::Stage::StagingCopy};
+    span.value = -1;
     const int slot = impl_->ring.acquire();
     if (slot < 0) {
         // Every staging slot is still in flight. Dropping here is the deliberate
@@ -1219,9 +1252,18 @@ Result<void> VideoPipeline::submit(const capture::CaptureFrame& frame) {
 
     // Queues a GPU copy. Cheap on the CPU -- it appends a command, it does not
     // wait for the GPU.
+    impl_->gpu_copy.begin(impl_->context.Get());
     impl_->context->CopyResource(impl_->ring.at(slot), source);
+    impl_->gpu_copy.end(impl_->context.Get());
 
-    const auto result = impl_->encode_queue.push(QueuedFrame{slot, static_cast<std::int64_t>(frame.qpc_ns)});
+    const auto result = impl_->encode_queue.push(QueuedFrame{
+        .queued_ns = perf::enabled() ? timing::qpc_now_ns() : 0,
+        .slot = slot,
+        .qpc_ns = static_cast<std::int64_t>(frame.qpc_ns),
+    });
+    if (perf::enabled()) {
+        span.value = static_cast<std::int64_t>(impl_->encode_queue.size());
+    }
     if (result == BoundedQueue<QueuedFrame>::PushResult::DisplacedOldest) {
         const std::lock_guard lock(impl_->stats_mutex);
         ++impl_->stats.frames_queue_dropped;
@@ -1269,6 +1311,8 @@ Result<void> VideoPipeline::rebuild_device(ID3D11Device* device, const std::stri
     const int reorder_depth = std::max(0, impl_->settings.video.max_b_frames);
     impl_->encoder.reset();
     impl_->ring.reset();
+    impl_->gpu_copy.reset();
+    impl_->gpu_convert.reset();
     impl_->converter = color::Nv12Converter{};
     impl_->context.Reset();
     impl_->device.Reset();
@@ -1436,6 +1480,9 @@ Result<mux::ValidationReport> VideoPipeline::stop() {
         abandoned_ = true;
         return FcError::INTERNAL_THREAD_JOIN_TIMEOUT;
     }
+
+    // Every thread that records has been joined.
+    perf::flush();
 
     const Result<void> finalized = impl_->muxer->finalize();
     if (!finalized.has_value()) {

@@ -134,6 +134,8 @@ add_library(fc_core STATIC
 
     util/bounded_queue.h
     util/worker.h
+    util/perf_trace.cpp
+    util/perf_trace.h
     util/dpi_awareness.cpp
     util/dpi_awareness.h
     util/atomic_write.cpp

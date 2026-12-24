@@ -73,6 +73,8 @@ ignore = [
 # `assert` is the point of a test. `qtbot` is pytest-qt's fixture and has no public
 # type, so annotating it as anything but `Any` would be a claim the library does not
 # make -- ANN401 is off here and nowhere else.
+# Command-line scripts: they print, and they drive the machine they run on.
+"perf/*" = ["T201", "S607", "ANN401", "SLF001"]
 "gui/tests/*" = ["S101", "ANN201", "ANN001", "ANN401", "SLF001"]
 
 [tool.mypy]

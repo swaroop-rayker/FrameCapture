@@ -1,0 +1,12 @@
+source 144 fps, display 144 Hz
+args: 8
+default MinUpdateInterval: 16.0000 ms
+frames 384, 48.00 per second, interval ms p5 20.87 p50 20.87 p95 20.87
+args: 8 1
+default MinUpdateInterval: 16.0000 ms
+set to: 1.0000 ms
+frames 1149, 143.62 per second, interval ms p5 6.96 p50 6.96 p95 6.96
+args: 8 8
+default MinUpdateInterval: 16.0000 ms
+set to: 8.0000 ms
+frames 579, 72.38 per second, interval ms p5 13.91 p50 13.91 p95 13.91
