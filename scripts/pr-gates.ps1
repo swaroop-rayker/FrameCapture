@@ -211,8 +211,8 @@ Write-Host "pr-gates: $($changed.Count) changed file(s), $($addedKeys.Count) new
 # Gate 1 -- LICENSE (plan §7.4)
 # ---------------------------------------------------------------------------
 
-$licence = @('LICENSE', 'LICENSE.txt', 'LICENSE.md', 'COPYING') |
-    Where-Object { Test-Path (Join-Path $repoRoot $_) }
+$licence = @('LICENSE', 'LICENSE.txt', 'LICENSE.md', 'COPYING' |
+    Where-Object { Test-Path (Join-Path $repoRoot $_) })
 
 if ($licence) {
     Write-Host "LICENSE: $($licence[0])"
