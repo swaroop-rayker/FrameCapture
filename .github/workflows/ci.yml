@@ -146,6 +146,11 @@ jobs:
           # than silently checking a shrinking fraction of the tree (BUG-005). Generating
           # it fresh here is what makes that failure impossible in CI.
           cmake -B build/tidy -G Ninja -DCMAKE_EXPORT_COMPILE_COMMANDS=ON --preset windows-msvc-debug
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          # The two shader headers are build output, and lint runs before any build. Without
+          # them clang-tidy cannot parse the files that include them.
+          cmake --build build/tidy --target engine/core/shaders/bgra_to_nv12.h engine/core/shaders/downscale_preview.h
 
       - name: Lint
         shell: pwsh
@@ -182,9 +187,11 @@ jobs:
       - name: Test — Python
         if: ${{ !cancelled() && steps.configure.outcome == 'success' }}
         shell: pwsh
-        env:
-          QT_QPA_PLATFORM: offscreen
         run: |
+          # On the real Windows platform plugin, not `offscreen`. The overlay tests ask
+          # Windows to keep a window out of screen capture, which needs a real window; under
+          # `offscreen` it refuses, and the overlay then correctly declines to appear.
+          #
           # `-m "not engine"` for the same reason the GPU tier is excluded: the
           # engine-marked cases spawn a real engine and record the screen, and a hosted
           # runner has neither a GPU nor a desktop being composited. They run in gpu.yml.

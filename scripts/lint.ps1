@@ -60,6 +60,13 @@ function Write-Skip {
 function Find-Tool {
     param([string]$Name)
 
+    # The pip-installed toolchain of BUILD.md §4.2 comes first. It is there because somebody
+    # chose its version, and what else is on a machine is an accident: GitHub's runner has an
+    # LLVM on PATH too old to parse that same runner's STL, and it was being picked over the
+    # pinned one CI had just installed.
+    $venv = Join-Path $env:LOCALAPPDATA "FrameCapture\tools\lintvenv\Scripts\$Name.exe"
+    if (Test-Path $venv) { return $venv }
+
     $cmd = Get-Command $Name -ErrorAction SilentlyContinue
     if ($cmd) { return $cmd.Source }
 
@@ -75,12 +82,6 @@ function Find-Tool {
     foreach ($p in @("$env:ProgramFiles\LLVM\bin\$Name.exe", "${env:ProgramFiles(x86)}\LLVM\bin\$Name.exe")) {
         if (Test-Path $p) { return $p }
     }
-
-    # The pip-installed fallback documented in BUILD.md §4.2. The Visual Studio
-    # "C++ Clang tools" component is optional and frequently absent; this keeps
-    # the lint gate reproducible without requiring an installer round trip.
-    $venv = Join-Path $env:LOCALAPPDATA "FrameCapture\tools\lintvenv\Scripts\$Name.exe"
-    if (Test-Path $venv) { return $venv }
 
     return $null
 }
