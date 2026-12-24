@@ -33,15 +33,19 @@ public:
 
     GpuTopologyService(const GpuTopologyService&) = delete;
     GpuTopologyService& operator=(const GpuTopologyService&) = delete;
-    // Movable: the service owns a DXGI factory and a capability cache, both of
-    // which relocate fine. Declared rather than left implicit, because the
+    // Movable: the service owns a DXGI factory and a topology, both of which
+    // relocate fine. Declared rather than left implicit, because the
     // user-declared destructor would otherwise suppress them silently.
     GpuTopologyService(GpuTopologyService&&) noexcept;
     GpuTopologyService& operator=(GpuTopologyService&&) noexcept;
 
     /// Enumerates adapters, classifies them, maps outputs, and (optionally) probes
-    /// encode capability. Safe to call repeatedly.
+    /// encode capability. Safe to call repeatedly: an encoder that has been found to work is
+    /// not probed again in this process, by this or any other instance.
     [[nodiscard]] Result<void> refresh(const DiscoveryOptions& options = {});
+
+    /// How many encoder probes this process has run. For tests.
+    [[nodiscard]] static std::uint64_t encoder_probes();
 
     [[nodiscard]] const Topology& topology() const noexcept;
 

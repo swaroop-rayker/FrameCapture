@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import QPoint, Qt, QTimer, QUrl, Slot
-from PySide6.QtGui import QAction, QActionGroup, QCloseEvent, QDesktopServices, QGuiApplication
+from PySide6.QtGui import QAction, QActionGroup, QCloseEvent, QDesktopServices, QGuiApplication, QPaintEvent
 from PySide6.QtWidgets import (
     QFileDialog,
     QHBoxLayout,
@@ -141,7 +141,12 @@ class MainWindow(QMainWindow):
         # It is shown in the OFFLINE state and the engine is started a beat later, so a
         # slow or failed start is something the user watches happen rather than a blank
         # screen that eventually becomes a window.
-        QTimer.singleShot(0, self._start_engine)
+        #
+        # "A beat later" is after the first paint. A zero timer came before it, so the window
+        # stayed invisible until the engine had answered. The second timer is for a window
+        # that is never painted.
+        self._engine_start_due = True
+        QTimer.singleShot(500, self._start_engine_once)
 
     # -- construction -------------------------------------------------------
 
@@ -762,6 +767,17 @@ class MainWindow(QMainWindow):
         self._engine.recovery_finished.connect(self._on_recovery_finished)
 
     # -- engine lifecycle ---------------------------------------------------
+
+    def paintEvent(self, event: QPaintEvent) -> None:  # noqa: N802 -- Qt's spelling
+        super().paintEvent(event)
+        if self._engine_start_due:
+            QTimer.singleShot(0, self._start_engine_once)
+
+    @Slot()
+    def _start_engine_once(self) -> None:
+        if self._engine_start_due:
+            self._engine_start_due = False
+            self._start_engine()
 
     @Slot()
     def _start_engine(self) -> None:

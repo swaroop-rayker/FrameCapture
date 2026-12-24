@@ -282,6 +282,27 @@ TEST_F(GpuTopologyTest, ProbeResultsAreCachedAcrossRefreshes) {
 // Selection on real hardware -- SPEC.md §5.2
 // ---------------------------------------------------------------------------
 
+TEST_F(GpuTopologyTest, AnEncoderThatWorksIsNotProbedAgainByAnotherService) {
+    // Every recording and every preview builds its own service. With the cache inside it, each
+    // start and each stop opened and closed an encoder on both GPUs (BUG-062).
+    const std::uint64_t before = fc::gpu::GpuTopologyService::encoder_probes();
+    std::uint64_t unavailable = 0;
+    for (const AdapterInfo& adapter : topology().adapters) {
+        unavailable += adapter.adapter_class != AdapterClass::Software && !adapter.can_encode() ? 1 : 0;
+    }
+
+    fc::gpu::GpuTopologyService another;
+    ASSERT_TRUE(another.refresh().has_value());
+    // One that did not work is asked again, because the reason may have passed.
+    EXPECT_EQ(fc::gpu::GpuTopologyService::encoder_probes() - before, unavailable);
+
+    ASSERT_EQ(another.topology().adapters.size(), topology().adapters.size());
+    for (std::size_t i = 0; i < another.topology().adapters.size(); ++i) {
+        EXPECT_EQ(another.topology().adapters[i].encode.encoder_name, topology().adapters[i].encode.encoder_name);
+        EXPECT_EQ(another.topology().adapters[i].can_encode(), topology().adapters[i].can_encode());
+    }
+}
+
 TEST_F(GpuTopologyTest, SelectionForThePrimaryDisplaySucceeds) {
     const auto selection = service_->select_for_primary_display();
     ASSERT_TRUE(selection.has_value());

@@ -24,10 +24,10 @@ import logging
 import threading
 import time
 from collections.abc import Callable
-from pathlib import Path
 from typing import Any, TypeVar
 
 from .framing import FrameReader, FramingError, encode_message
+from .pipe import OverlappedPipe
 from .protocol import PROTOCOL_MAJOR, PROTOCOL_VERSION, Command, Event, pipe_path_for, timeout_for
 
 _log = logging.getLogger(__name__)
@@ -75,7 +75,7 @@ class IpcClient:
     def __init__(self, session_id: str, on_event: EventCallback | None = None) -> None:
         self._session_id = session_id
         self._on_event = on_event
-        self._pipe: Any = None
+        self._pipe: OverlappedPipe | None = None
         self._reader: threading.Thread | None = None
         self._running = threading.Event()
 
@@ -111,9 +111,9 @@ class IpcClient:
 
         while True:
             try:
-                # Unbuffered: buffering a request means the engine sees it whenever the
-                # buffer happens to flush, which turns a 5 s timeout into a coin toss.
-                self._pipe = Path(path).open("r+b", buffering=0)  # noqa: SIM115 -- closed in close()
+                # Not `open()`: on the handle that gives, a request could not be sent until
+                # the reader's outstanding read had finished (BUG-060).
+                self._pipe = OverlappedPipe(path)
                 break
             except OSError as error:
                 last = error

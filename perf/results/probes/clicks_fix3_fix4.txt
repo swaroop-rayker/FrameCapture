@@ -1,0 +1,20 @@
+window visible
+  before       n  3  ms median   4750  range 4730-5367
+  fix3         n  3  ms median   1012  range 1012-1025
+  fix3+4       n  3  ms median   1038  range 1016-1048
+preview running
+  before       n  3  ms median   4818  range 4758-5401
+  fix3         n  3  ms median   2303  range 2276-2346
+  fix3+4       n  3  ms median   2033  range 1993-3622
+record
+  before       n  9  ms median   1643  range 1133-1728
+  fix3         n  9  ms median    694  range 605-1158
+  fix3+4       n  9  ms median    378  range 288-814
+stop to file
+  before       n  9  ms median   1550  range 1533-1597
+  fix3         n  9  ms median   1000  range 965-1066
+  fix3+4       n  9  ms median    650  range 627-716
+files not valid
+  before       n  3  ms median      0  range 0-0
+  fix3         n  3  ms median      0  range 0-0
+  fix3+4       n  3  ms median      0  range 0-0

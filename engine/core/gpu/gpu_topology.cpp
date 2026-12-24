@@ -13,6 +13,7 @@
 
 #include <array>
 #include <cstdio>
+#include <mutex>
 
 namespace fc::gpu {
 namespace {
@@ -111,27 +112,63 @@ struct CacheKey {
     friend bool operator==(const CacheKey&, const CacheKey&) = default;
 };
 
+/// What each adapter was found able to encode, for the life of the process.
+///
+/// Shared by every `GpuTopologyService` because every recording and every preview builds its
+/// own: a cache inside the service was empty each time, and both GPUs' encoders were opened
+/// and closed again on each start and each stop, 0.47 s a time (BUG-062).
+///
+/// Only a working encoder is remembered. A probe can fail for a reason that passes -- a driver
+/// restarting, another program holding the last encode session -- and remembering that would
+/// cost the user the encoder until they restarted the app.
+class CapabilityCache {
+public:
+    [[nodiscard]] EncoderCapability find_or_probe(IDXGIAdapter1* adapter, const CacheKey& key, unsigned vendor_id) {
+        {
+            const std::lock_guard lock(mutex_);
+            for (const auto& [known, capability] : entries_) {
+                if (known == key) {
+                    return capability;
+                }
+            }
+        }
+        // Not under the lock: this opens a real encoder.
+        EncoderCapability probed = probe_encoder(adapter, vendor_id);
+        const std::lock_guard lock(mutex_);
+        ++probes_;
+        if (probed.h264) {
+            entries_.emplace_back(key, probed);
+        }
+        return probed;
+    }
+
+    [[nodiscard]] std::uint64_t probes() {
+        const std::lock_guard lock(mutex_);
+        return probes_;
+    }
+
+private:
+    std::mutex mutex_;
+    std::vector<std::pair<CacheKey, EncoderCapability>> entries_;
+    std::uint64_t probes_ = 0;
+};
+
+CapabilityCache& capability_cache() {
+    static CapabilityCache cache;
+    return cache;
+}
+
 } // namespace
 
 struct GpuTopologyService::Impl {
     ComPtr<IDXGIFactory1> factory;
     Topology topology;
-    std::vector<std::pair<CacheKey, EncoderCapability>> capability_cache;
 
     /// SPEC.md §5.3's measured transfer cost, keyed by destination adapter. Populated
     /// by `measure_transfer_costs` and consulted by §5.2 rule 2. A pair that cannot
     /// transfer at all is absent rather than present-with-a-large-number, so rule 2
     /// cannot fire on it by arithmetic accident.
     std::vector<std::pair<AdapterId, double>> transfer_costs;
-
-    [[nodiscard]] const EncoderCapability* cached(const CacheKey& key) const {
-        for (const auto& [cached_key, capability] : capability_cache) {
-            if (cached_key == key) {
-                return &capability;
-            }
-        }
-        return nullptr;
-    }
 };
 
 GpuTopologyService::GpuTopologyService() : impl_(std::make_unique<Impl>()) {}
@@ -175,13 +212,8 @@ Result<void> GpuTopologyService::refresh(const DiscoveryOptions& options) {
         collect_outputs(adapter.Get(), info);
 
         if (options.probe_encoders && info.adapter_class != AdapterClass::Software) {
-            const CacheKey key{info.id.value, info.driver_version};
-            if (const EncoderCapability* hit = impl_->cached(key); hit != nullptr) {
-                info.encode = *hit;
-            } else {
-                info.encode = probe_encoder(adapter.Get(), info.vendor_id);
-                impl_->capability_cache.emplace_back(key, info.encode);
-            }
+            info.encode = capability_cache().find_or_probe(adapter.Get(), CacheKey{info.id.value, info.driver_version},
+                                                           info.vendor_id);
         }
 
         discovered.adapters.push_back(std::move(info));
@@ -194,6 +226,10 @@ Result<void> GpuTopologyService::refresh(const DiscoveryOptions& options) {
 
     impl_->topology = std::move(discovered);
     return ok();
+}
+
+std::uint64_t GpuTopologyService::encoder_probes() {
+    return capability_cache().probes();
 }
 
 const Topology& GpuTopologyService::topology() const noexcept {
