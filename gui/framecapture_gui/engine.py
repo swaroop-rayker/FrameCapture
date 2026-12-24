@@ -29,6 +29,17 @@ from .preview import PreviewChannel, PreviewUnavailableError
 _log = logging.getLogger(__name__)
 
 
+def degradation_message(rung: int) -> str:
+    """What SPEC.md §13's ladder just did, said to the person whose recording it is."""
+    if rung >= 6:
+        return "The disk is nearly full or too slow, so the recording may stop early."
+    if rung >= 4:
+        return "The graphics encoder failed, so recording continues on the processor."
+    if rung == 3:
+        return "This PC is not keeping up, so recording dropped to a lower frame rate."
+    return "This PC is struggling to keep up with the recording."
+
+
 class EngineController(QObject):
     """Owns the engine process and its control channel."""
 
@@ -631,5 +642,8 @@ class EngineController(QObject):
         elif event is Event.FINALIZE_PROGRESS:
             self.finalize_progress.emit(body)
         elif event is Event.DEGRADATION_CHANGED:
-            self.notified.emit("warning", f"Recording quality reduced (rung {body.get('rung', '?')})")
+            # Only on the way down. Coming back up, or stopping, is not something to warn about.
+            rung = int(body.get("rung", 0))
+            if rung > int(body.get("previous", 0)):
+                self.notified.emit("warning", degradation_message(rung))
         # Anything else is an event this build has no use for. Ignored, not fatal.

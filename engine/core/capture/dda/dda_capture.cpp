@@ -28,9 +28,12 @@ constexpr std::size_t kQueueCapacity = 4;
 constexpr auto kBackoffInitial = std::chrono::milliseconds{10};
 constexpr auto kBackoffCap = std::chrono::milliseconds{500};
 
-/// How long AcquireNextFrame waits before reporting "no screen change". Short
-/// enough that a static desktop still produces duplicate frames at a usable rate.
-constexpr UINT kAcquireTimeoutMs = 16;
+/// How long the screen stays unchanged before a duplicate is reported. Short enough that a
+/// static desktop still produces duplicate frames at a usable rate.
+constexpr std::int64_t kUnchangedNs = 16'000'000;
+
+/// Between polls when the display offers no refresh to wait for, as when it is asleep.
+constexpr auto kNoRefreshPoll = std::chrono::milliseconds{4};
 
 /// Shared with the audio path and the test source, so the four call sites that
 /// need QPC in nanoseconds cannot drift apart in how they convert it (BUG-019).
@@ -263,18 +266,32 @@ Result<void> DdaCapture::start(ID3D11Device* device, const CaptureTarget& target
         impl_->running.store(true, std::memory_order_release);
 
         auto backoff = kBackoffInitial;
+        std::int64_t last_emit_ns = timing::qpc_now_ns();
 
         while (!impl_->stopping.load(std::memory_order_acquire)) {
             DXGI_OUTDUPL_FRAME_INFO info{};
             ComPtr<IDXGIResource> resource;
-            const HResult hr = impl_->duplication->AcquireNextFrame(kAcquireTimeoutMs, &info, &resource);
+
+            // The waiting is done here, on the display, and never inside `AcquireNextFrame`.
+            // That call holds the Direct3D device's lock for as long as it waits, and the
+            // converter, the preview and the encoder all need the same device: given 16 ms to
+            // wait it kept them out almost continuously, and 99% of the frames it captured were
+            // dropped behind it (BUG-063).
+            if (hr_failed(impl_->output->WaitForVBlank())) {
+                std::this_thread::sleep_for(kNoRefreshPoll);
+            }
+            const HResult hr = impl_->duplication->AcquireNextFrame(0, &info, &resource);
 
             if (hr == DXGI_ERROR_WAIT_TIMEOUT) {
                 // SPEC.md §4.3: "no screen change" -> a duplicate frame with a
                 // correctly advanced PTS, never a stall and never a gap.
-                impl_->emit(true);
+                if (const std::int64_t now = timing::qpc_now_ns(); now - last_emit_ns >= kUnchangedNs) {
+                    impl_->emit(true);
+                    last_emit_ns = now;
+                }
                 continue;
             }
+            last_emit_ns = timing::qpc_now_ns();
 
             if (hr == DXGI_ERROR_ACCESS_LOST) {
                 // UAC prompt, secure desktop, resolution change, MUX switch.

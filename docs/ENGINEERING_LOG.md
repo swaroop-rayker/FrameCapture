@@ -15,6 +15,104 @@ graded deliverable, not a nicety.
 
 ---
 
+## [BUG-063] Desktop Duplication dropped 99% of its frames, and the user was not told
+
+**Severity:** High on the fallback backend   **Found:** 2026-12-24   **Fixed:** 2026-12-24   **Commit:** _this change_
+
+### Symptom
+
+With `capture_backend = 'dda'`, a two-minute recording of a moving screen encoded 0.6 new pictures a
+second. 7,828 of 7,924 frames were dropped, some waited 34 s in the queue, and the file failed
+validation. The log recorded two degradation steps. The app showed nothing until the end.
+
+### Root cause
+
+`AcquireNextFrame` holds the Direct3D device's lock for as long as it waits, and it was given 16 ms to
+wait, back to back, on the device the converter, the preview and the encoder share. A probe with no
+engine code in it timed a trivial context call beside it: p50 11 to 13 ms, against 0.012 ms.
+
+Separately, nothing ever sent `degradation_changed`. The protocol named it and the GUI handled it.
+
+### Fix
+
+The capture thread waits for the display's refresh (`IDXGIOutput::WaitForVBlank`), which takes no
+device lock, and then asks with a timeout of zero. The stats thread sends the event when the ladder's
+rung changes.
+
+### Regression test
+
+`DegradationEventTest.AClientIsToldWhenTheRecordingDegrades` for the event. For the lock,
+`fc_perf_dda_probe` and the `Ddda` scenario.
+
+### Lesson
+
+**A fallback nobody runs is a guess.** It passed its own tests, which capture without encoding.
+
+---
+
+## [BUG-062] Both GPUs' encoders were opened and closed at every start and every stop
+
+**Severity:** Medium (0.3 s on each click)   **Found:** 2026-12-24   **Fixed:** 2026-12-24   **Commit:** _this change_
+
+### Root cause
+
+SPEC.md §5.1 asks for a capability cache keyed by adapter and driver version. It existed, inside
+`GpuTopologyService`, and every recording and preview session builds its own. It was always empty.
+
+### Fix
+
+One cache for the process. Only a working encoder is remembered: a probe can fail for a reason that
+passes, and remembering that would cost the user the encoder until a restart.
+
+Median click-to-recording 694 to 378 ms, stop-to-file 1000 to 650 ms (n = 9 each, alternating).
+
+### Regression test
+
+`GpuTopologyTest.AnEncoderThatWorksIsNotProbedAgainByAnotherService` (gpu).
+
+---
+
+## [BUG-060] Every command from the GUI waited up to half a second before it was sent
+
+**Severity:** High (4.8 s to a visible window)   **Found:** 2026-12-24   **Fixed:** 2026-12-24   **Commit:** _this change_
+
+### Symptom
+
+`get_config`, which does nothing, took a median of 315 ms and up to 499. Launch sends five commands
+and starting a recording two.
+
+### Investigation
+
+Timing the pipe write alone gave the same numbers, and each blocked write was released within 0.06 ms
+of the engine's next message. The engine speaks unprompted every 500 ms, with `stats`.
+
+### Root cause
+
+`open(path, "r+b")` gives a synchronous handle, and Windows runs one operation at a time on one. The
+reader thread always has a read outstanding, so a write queued behind it until something arrived.
+
+The window was also invisible until the engine had answered everything. The engine was started from a
+zero timer, which fires before the first paint.
+
+### Fix
+
+`ipc/pipe.py`: an overlapped handle, with an event for each direction. The engine is started after the
+first paint.
+
+Window visible 4750 to 1012 ms, click-to-recording 1643 to 694 ms, stop-to-file 1550 to 1000 ms.
+
+### Regression test
+
+`test_pipe.py::test_a_write_is_not_held_up_by_a_read_that_is_waiting`. On the old handle it fails with
+a wait of 1501 ms.
+
+### Lesson
+
+**A round trip nobody timed was assumed to be fast.** `pause_recording`'s docstring argued for a
+blocking call because the command "returns in microseconds". The command did; the pipe did not.
+
+---
+
 ## [BUG-061] On a display above 60 Hz, a fifth of a 60 fps source never reached the file
 
 **Severity:** Critical (11-26% of pictures lost, as many repeated, no counter noticing)   **Found:** 2026-12-24   **Fixed:** 2026-12-24   **Commit:** _this change_

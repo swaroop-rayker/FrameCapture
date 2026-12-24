@@ -75,6 +75,10 @@ struct EngineServiceSettings {
     /// session this service starts. Zero on every production path -- see
     /// `preview::PreviewWriterSettings::injected_publish_stall_ns`.
     std::int64_t preview_publish_stall_ns = 0;
+
+    /// The same tier's slow disk, passed through to every recording. Zero on every production
+    /// path -- see `mux::MuxerSettings::injected_stall_ns`.
+    std::int64_t disk_stall_ns = 0;
 };
 
 /// The engine, as the GUI sees it.

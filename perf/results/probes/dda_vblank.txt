@@ -1,0 +1,6 @@
+shared: 302 frames acquired, 209 Flush calls, ms p50 10.713 p95 31.146 p99 62.671 max 73.339
+vblank: 301 frames acquired, 399 Flush calls, ms p50 0.012 p95 0.040 p99 0.070 max 0.280
+shared: 302 frames acquired, 211 Flush calls, ms p50 11.337 p95 29.580 p99 42.285 max 49.657
+vblank: 301 frames acquired, 417 Flush calls, ms p50 0.012 p95 0.035 p99 0.093 max 0.357
+shared: 302 frames acquired, 208 Flush calls, ms p50 12.504 p95 28.641 p99 31.781 max 49.215
+vblank: 302 frames acquired, 390 Flush calls, ms p50 0.013 p95 0.037 p99 0.047 max 0.062

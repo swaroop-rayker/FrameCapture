@@ -331,6 +331,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The app opens in about one second instead of nearly five, and buttons respond at once
+  (BUG-060, BUG-062).** Recording starts 0.4 s after the click, down from 1.6 s, and a short
+  recording is saved 0.65 s after stopping, down from 1.55 s.
+- **The Desktop Duplication capture option works (BUG-063).** It used to drop nearly every frame.
+- **You are told when a recording is being degraded (BUG-063)**, by a full or slow disk or a PC that
+  cannot keep up. The message existed and was never sent.
 - **Smooth recordings on fast displays (BUG-061).** On a 144 Hz display about a fifth of a 60 fps
   source was missing from the recording, and as much repeated, while the app reported nothing
   dropped. Now 1 to 5% in the same test. A source faster than 60 fps no longer repeats frames.

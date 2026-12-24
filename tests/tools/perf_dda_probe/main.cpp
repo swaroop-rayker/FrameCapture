@@ -1,10 +1,11 @@
 // Does waiting in `AcquireNextFrame` block the rest of a D3D11 device?
 //
-//     fc_perf_dda_probe <seconds> <shared|separate>
+//     fc_perf_dda_probe <seconds> <shared|separate|vblank>
 //
 // One thread duplicates the desktop exactly as the engine's DDA backend does. Another times
 // a trivial context call every 5 ms, on the same multithread-protected device or on one of
-// its own. No engine code but the clock is involved, so a difference between the two belongs to D3D.
+// its own. `vblank` shares the device but waits for the display's refresh first and then asks
+// with no timeout. No engine code but the clock is involved, so a difference between the two belongs to D3D.
 
 #include "core/timing/qpc_clock.h"
 
@@ -46,7 +47,9 @@ bool create(Device& out) {
 
 int run(int argc, char** argv) {
     const double seconds = argc > 1 ? std::strtod(argv[1], nullptr) : 10.0;
-    const bool separate = argc > 2 && std::string_view{argv[2]} == "separate";
+    const std::string_view mode{argc > 2 ? argv[2] : "shared"};
+    const bool separate = mode == "separate";
+    const bool on_vblank = mode == "vblank";
 
     Device capture;
     Device other;
@@ -67,8 +70,11 @@ int run(int argc, char** argv) {
     std::thread waiter([&] {
         while (!stop.load()) {
             DXGI_OUTDUPL_FRAME_INFO info{};
+            if (on_vblank && FAILED(output->WaitForVBlank())) {
+                Sleep(2);
+            }
             ComPtr<IDXGIResource> resource;
-            if (SUCCEEDED(duplication->AcquireNextFrame(50, &info, &resource))) {
+            if (SUCCEEDED(duplication->AcquireNextFrame(on_vblank ? 0 : 50, &info, &resource))) {
                 ++acquired;
                 resource.Reset();
                 static_cast<void>(duplication->ReleaseFrame());

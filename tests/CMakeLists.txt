@@ -154,6 +154,7 @@ add_executable(fc_gpu_tests
     integration/test_audio_encode.cpp
     integration/test_av_sync.cpp
     integration/test_cfr_exactness.cpp
+    integration/test_degradation_event.cpp
     integration/test_channel_layout.cpp
     integration/test_crash_recovery.cpp
     integration/test_finalize_throughput.cpp

@@ -14,6 +14,42 @@ that makes every GUI command wait up to half a second.
 
 **Games were not tested (E and F)**, so the effect of recording on a game's fps is unknown.
 
+## After the fixes (paused 2026-12-24)
+
+Everything below this section describes the app **before** the fixes. All five are written and
+measured on branch `perf-fixes`. Old and new took turns, three rounds each, because results
+measured hours apart turned out not to be comparable.
+
+| | Before | After |
+|---|---|---|
+| 60 fps source, 144 Hz display: pictures missing | 20.0, 20.0, 19.9% | 5.3, 1.0, 1.2% |
+| 60 fps source, 60 Hz display: pictures missing | 4.0, 4.2, 4.4% | 1.3, 1.5, 1.6% |
+| 144 fps source: frames repeated | 19.9, 19.9, 20.0% | 0, 0, 0% |
+| Pictures shown before they were captured | 183 of 186 | 0 of 188 |
+| Still screen: video ends before the sound by | 573 ms | 2.5 ms |
+| Launch to visible window | 4,750 ms | 1,038 ms |
+| Click record to response | 1,643 ms | 378 ms |
+| Click stop to file, 3 s recording | 1,550 ms | 650 ms |
+| Desktop Duplication: frames dropped | 97%, file invalid | 0, file valid |
+
+The cost: GPU 3D use for a 144 fps source rose from 6.6-7.6% to 9.8-10.3%.
+
+**The 0.1% budget is still missed.** What remains is mostly pictures Windows delivers twice: the pacer
+added almost no repeats of its own.
+
+The rows about early pictures and the still screen compare runs made hours apart; the rest alternated.
+Summaries: `results/ab2_*`, `results/abc_*`, `results/fix1`, `results/probes/clicks_fix3_fix4.txt` and
+`results/probes/dda_vblank.txt`.
+
+**Not done yet**
+
+1. The full GPU and CPU test tiers and the engine-backed GUI tests with all five fixes in. Only the
+   tests for the changed parts have run.
+2. The flaky `AppAudioTracksTest.ATrackFollowsItsExecutableBackWhenTheApplicationReturns`: give it the
+   real clock instead of the fixed `kT0`.
+3. Push `perf-fixes` and open its pull request, based on `m10-licence-ci-profiling` (PR 1).
+4. Games (E and F), and the pacer's remaining 1 to 5%.
+
 ## Environment
 
 | | |

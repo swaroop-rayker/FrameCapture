@@ -622,6 +622,7 @@ std::string EngineService::Impl::handle_start_record(const Request& request) {
     session_settings.segmentation = config.segmentation;
     session_settings.backend = config.advanced.capture_backend;
     session_settings.encoder_override = config.advanced.gpu_override;
+    session_settings.injected_stall_ns = settings.disk_stall_ns;
     session_settings.capture_factory = settings.capture_factory;
     apply_preview_to_locked(session_settings);
 
@@ -1165,12 +1166,23 @@ void EngineService::Impl::stats_loop() {
     // FC_THREAD_ENTRY
     set_thread_name("fc-stats");
     try {
+        int reported_rung = 0;
         while (stats_running.load(std::memory_order_acquire)) {
             std::this_thread::sleep_for(kStatsInterval);
             if (!stats_running.load(std::memory_order_acquire) || !pipe.client_connected()) {
                 continue;
             }
             pipe.send_event(Event::Stats, stats_payload());
+
+            // SPEC.md §13's ladder, the moment it moves. The event was declared and the GUI
+            // listened for it, and nothing ever sent it: a recording that was dropping 99% of
+            // its frames said so in the log and nowhere else (BUG-063).
+            nlohmann::json health = health_payload();
+            if (const int rung = health.value("rung", 0); rung != reported_rung) {
+                health["previous"] = reported_rung;
+                reported_rung = rung;
+                pipe.send_event(Event::DegradationChanged, health);
+            }
         }
     } catch (const std::exception& e) { // FC_THREAD_ENTRY
         FC_LOG_ERROR(Subsystem::Ipc, "stats thread terminated by an exception",
