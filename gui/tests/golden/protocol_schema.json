@@ -1,0 +1,81 @@
+{
+  "_": [
+    "SPEC.md §20.1's golden file for the JSON protocol schema. See test_protocol_schema.py.",
+    "",
+    "This is a third copy of the wire contract, owned by neither engine/core/ipc/protocol.cpp",
+    "nor gui/framecapture_gui/ipc/protocol.py, so that the two cannot drift together. Editing",
+    "it is how a rename becomes deliberate; editing it to make a test pass is how the check",
+    "stops working.",
+    "",
+    "Order is significant. SPEC.md §15.1's original sixteen commands and nine events come",
+    "first, and everything added since follows, so an extension shows up at the end of a",
+    "diff rather than scattered through it. §15.1's compatibility rule makes additions",
+    "legal; this file records what THIS build speaks, not what may ever be sent to it."
+  ],
+
+  "protocol_version": "1.0",
+  "protocol_major": 1,
+
+  "commands": [
+    "hello",
+    "get_sources",
+    "get_devices",
+    "get_gpu_topology",
+    "configure",
+    "start_preview",
+    "stop_preview",
+    "start_record",
+    "stop_record",
+    "pause_record",
+    "resume_record",
+    "get_stats",
+    "get_health",
+    "set_log_level",
+    "recover",
+    "shutdown",
+
+    "get_config",
+    "save_config"
+  ],
+
+  "events": [
+    "state_changed",
+    "stats",
+    "warning",
+    "error",
+    "gpu_migrated",
+    "audio_device_migrated",
+    "degradation_changed",
+    "segment_rolled",
+    "recording_finalized",
+
+    "finalize_progress"
+  ],
+
+  "recording_states": [
+    "idle",
+    "starting",
+    "recording",
+    "paused",
+    "stopping",
+    "faulted"
+  ],
+
+  "gui_only_recording_states": [
+    "offline"
+  ],
+
+  "transport": {
+    "length_prefix_bytes": 4,
+    "length_prefix_endianness": "little",
+    "max_message_bytes": 65536,
+    "body_encoding": "utf-8",
+    "pipe_path_template": "\\\\.\\pipe\\framecapture-{session_id}"
+  },
+
+  "command_timeouts_s": {
+    "default": 5.0,
+    "stop_record": 30.0,
+    "recover": 30.0
+  }
+}

@@ -29,6 +29,23 @@ skipped when the GPU tier is run as a single process, which is the stricter form
 `TESTING.md`), **pytest 312** hardware-free plus **17** engine-backed. Green on the
 release preset; the M9.5 figures were green on all three.
 
+**Re-measured 2026-09-10, after the chaos, soak and golden-file tiers landed.** The full
+GPU tier had not been run unfiltered since chaos and soak were added — only targeted
+subsets — so the count was carried forward rather than observed. Run unfiltered on the
+release preset:
+
+| Tier | Result | Wall clock |
+|---|---|---|
+| CPU | **434 / 434**, 0 failed | 78.7 s |
+| GPU | **202 / 202**, 0 failed (201 passed + `FinalizeThroughputTest.MeasureAGivenFile` skipped, which needs `FC_REMUX_INPUT`) | 861.0 s |
+| pytest, hardware-free | **325 / 325** (312 + the 13 golden-file schema cases) | 39.9 s |
+| pytest, engine-backed | **17 / 17** | 96.7 s |
+| `lint.ps1 -Strict` | clean — 130 C++ files, 48 Python | — |
+
+`ChaosTest.RandomisedFaultInjectionAlwaysYieldsAValidFile` passed at its routine 30 s form
+in 38.28 s inside that run, and `SoakTest` at its 120 s default in 121.79 s. Neither was
+run at its exit-criterion duration here; those figures are in the sections below.
+
 ---
 
 ## The 22 rows
@@ -240,6 +257,28 @@ otherwise the table above reads greener than the tree is.
   **−187 µs**, identical to MKV — and pinned by a test that fails if it is fixed or
   if it grows. Row 4 is green on the steady state and this artefact is tracked
   separately.
+- **Row 8 is asserted in code values, not in ΔE00 (found 2026-09-10).** SPEC.md §20 row 8
+  names the metric explicitly — "assert each patch within **ΔE00 < 2.0**" — and nothing in
+  this tree computes ΔE00, or converts to CIELAB, or contains the string at all.
+  `ColorConversionTest` asserts `EXPECT_NEAR` on Y′, Cb and Cr at **±2 code values** per
+  patch, on both adapters, plus limited-range black and white landing on 16 and 235 rather
+  than 0 and 255 (±1), and full-range on 0 and 255.
+
+  **This is a real assertion and it is not the specified one.** ±2 of 219 in Y′ is a
+  tighter *numeric* tolerance than ΔE00 2.0 is likely to permit, and the conversion under
+  test is a fixed matrix, so a defect large enough to matter perceptually would almost
+  certainly move a code value by more than 2 — which is why the row has been carrying
+  Green plausibly. But the two are different quantities: ΔE00 is perceptual and computed
+  after a round trip to a display colour space, and a code-value bound says nothing about
+  where in the gamut an error lands. **Row 8 should not be quoted as "ΔE00 < 2.0 measured";
+  it is not.**
+
+  Two coherent resolutions, and the choice is the owner's: add a CIELAB round trip and
+  a ΔE00 computation to `ColorConversionTest` so the row asserts what §20 names, or amend
+  §20 row 8 to state the code-value bound that is actually the right test for a fixed
+  matrix conversion. The second is the cheaper and arguably the more honest, but it edits
+  a graded requirement. **Recorded as open question 19.**
+
 - **`test_amf_zero_copy` proves our half, not FFmpeg's** (SPEC.md §2.2 item 1,
   CLAUDE.md §9). It asserts structurally that the engine hands libavcodec D3D11
   surfaces and never touches system memory — on every encoder, not just AMF. It
@@ -1480,7 +1519,9 @@ M9.6's three questions were put in `M9_6_PLAN.md` §0.3 and **all three are answ
 - ~~**Is the recording pill on by default?**~~ **Answered 2026-09-06: yes**, gated on the
   capture-exclusion probe, so it can never reach a recording.
 
-**One new question, and it is now a CI gate rather than a note.** The repository has no
+**One new question, and it is now a CI gate rather than a note.** *Answered 2026-12-24 by the
+owner: GPL-2.0-or-later, x264 stays, and `LICENSE` is in the repository.* As it stood: the
+repository has no
 `LICENSE` file, and `scripts/pr-gates.ps1` fails without one — deliberately (M9.6 plan
 §7.4). CLAUDE.md §9 already records the position: libx264 is in, `--enable-gpl` is set, the
 distributed binary is therefore **GPLv2**, and that obliges source availability for the
@@ -1488,6 +1529,16 @@ distributed work while being incompatible with a proprietary licence. The obliga
 whether or not the gate does. What the gate adds is that §21's packaging work cannot start
 without the question being answered first, which is what CLAUDE.md §9 asked for when it
 said to flag it rather than work around it.
+
+19. **Row 8 names ΔE00 < 2.0 and the test asserts ±2 code values (found 2026-09-10).**
+    Nothing in the tree computes ΔE00. The assertion that exists is real, on both adapters,
+    and is arguably the right test for a fixed-matrix conversion — but it is not the one
+    §20 row 8 specifies, and the row should not be quoted as a ΔE00 measurement. Either
+    `ColorConversionTest` gains a CIELAB round trip and a ΔE00 computation, or §20 row 8 is
+    amended to state the code-value bound. See "Row 8 is asserted in code values" under
+    known coverage gaps above for the full reasoning. **The row stays Green** — it has a
+    named, passing test asserting colour accuracy — but the metric in the spec and the
+    metric in the tree are different quantities and that should be settled deliberately.
 
 **Two SPEC amendments were made under M9.6 rather than asked about**, because in both cases
 the alternative was a spec sentence that contradicted a measurement:
@@ -1609,6 +1660,58 @@ and it is M10's exit criterion; what exists today is the mechanism, exercised at
 
 ---
 
+## SPEC.md §20.1's golden-file test for the JSON protocol schema
+
+§20.1's Python clause asks for three things: "pytest for GUI logic + IPC contract tests
+against a mock engine, **and a golden-file test for the JSON protocol schema**". The first
+two have existed since M8b (`test_engine_control.py`, `test_workflows.py`,
+`test_framing.py`). The third landed 2026-09-10 as `gui/tests/test_protocol_schema.py`
+(13 cases, hardware-free) against `gui/tests/golden/protocol_schema.json`.
+
+**What it is for.** The wire vocabulary is declared twice — `engine/core/ipc/protocol.cpp`
+and `gui/framecapture_gui/ipc/protocol.py` — because the two sides are different languages
+in different processes. Two declarations of one contract drift, and §15.1's compatibility
+rule makes the drift *quiet*: an engine that renames a command answers
+`IPC_UNKNOWN_COMMAND`, a GUI that renames an event ignores it and carries on, and neither
+crashes. A feature simply stops working in a build that passes every other test. The
+golden file is a third copy owned by neither side, so a rename has to be deliberate.
+
+**What it pins:** the 18 command spellings and their order, the 10 event spellings, the 6
+engine recording states, the one GUI-only state (`offline`) and its absence from the
+engine's set, the framing constants and endianness, the pipe-path template, the protocol
+version, and §15.1's timeouts including `recover`'s divergence from the spec text.
+
+**The C++ side is parsed from source, not asked.** There is no `get_protocol` command and
+adding one to serve a test would extend §15.1's specified command list. Parsing keeps the
+case hermetic — no build, no engine, no GPU — so it runs in the hosted CI tier, where the
+C++ tests that could assert this do not.
+
+**The cost of that, and the guard for it.** `pr-gates.ps1` already learned that a gate
+whose pattern has quietly stopped matching reports clean forever. The same hazard applies
+here twice over: if the extractors match nothing, every comparison trivially succeeds
+against an empty list. So each extractor asserts a floor (16 commands, 9 events, 6 states)
+before anything is compared, and rejects duplicate spellings.
+
+**Verified red, both halves**, rather than assumed:
+
+- **Perturbing the golden** — renaming `save_config` and `finalize_progress`, and changing
+  the length prefix from 4 to 8 — fails **5 of 13** cases, and the engine-side and
+  GUI-side assertions fail *independently* of each other, which is the property that makes
+  it a three-way check rather than a two-way one.
+- **Reshaping the C++ declarations** into forms the patterns cannot see (`CommandName{...}`
+  with named constants, a table-based `to_string`) yields **0** extracted commands and
+  **0** events against floors of 16 and 9, so the self-test fails loudly instead of the
+  comparisons passing vacuously.
+
+**What it does not cover.** Message *bodies*. The golden pins the vocabulary and the
+envelope, not the field set of any request or response — and deliberately so: §15.1's
+compatibility rule makes fields additive, so a golden that enumerated them would fail on
+every legal extension. `protocol.py` states the same reasoning for why nothing there
+enumerates a response's fields. Field-level coverage stays with the IPC contract tests
+against the mock engine, which assert the fields a given exchange actually needs.
+
+---
+
 ## SPEC.md §20.1's chaos tier, and the one injection it does not perform
 
 §20.1 asks for *"randomized injection of `DEVICE_REMOVED`, `ACCESS_LOST`, audio
@@ -1714,7 +1817,8 @@ write — and it did not get *lost*.
 
 - **Audio discontinuity**, above.
 - **The four-hour soak.** §20.1 lists them as separate tiers and this is the 30-minute one.
-  The soak is still unwritten and remains M10's.
+  The soak tier exists — see the section above — but has only been run at 90 s; §20.1's
+  four-hour form remains M10's.
 - **A fault during start-up or during finalization.** The schedule leaves two seconds of
   healthy recording before the first fault, deliberately: a device loss during `start` is
   row 1's territory and would make this tier's failures ambiguous. A fault during

@@ -4,14 +4,12 @@
     Launches the engine for development, with verbose logging (SPEC.md §21.2).
 
 .DESCRIPTION
-    §21.2 specifies this as "launches engine + GUI with verbose logging". **Only the
-    engine half exists.** M8 was split (docs/ACCEPTANCE.md): M8a built the transport --
-    SPEC.md §15.1's control channel and §3.1's process lifecycle -- and M8b builds the
-    PySide6 GUI. Until then this script starts the engine's control plane and prints the
-    pipe name, which is what a GUI would connect to and what `fc_gui_host` already does.
+    §21.2 specifies this as "launches engine + GUI with verbose logging". Both halves
+    exist as of M8b; `-Gui` is the form §21.2 describes and the one a user runs.
 
-    Said plainly rather than left to be discovered: running this today gives you a live
-    engine and no window.
+    Said plainly rather than left to be discovered: the **default** mode gives you a live
+    engine and no window. That is deliberate -- it is how to drive the control plane by
+    hand -- but it is not what §21.2's sentence describes. Pass `-Gui` for that.
 
     Three modes:
 
