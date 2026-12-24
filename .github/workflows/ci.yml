@@ -30,7 +30,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Check out
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           # pr-gates diffs against the merge base, which does not exist in a shallow
           # clone. Without this the gate reports "could not diff" on every PR.
@@ -73,21 +73,27 @@ jobs:
           git config --global core.autocrlf input
 
       - name: Check out
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           # SPEC.md §16.1 requires 3.11+. Pinned to a minor so a new release cannot change
           # what mypy --strict accepts on a day nobody touched the code.
           python-version: '3.12'
 
-      - name: Cache vcpkg binaries
-        uses: actions/cache@v4
+      # Restore and save are separate steps on purpose. The combined `actions/cache` saves
+      # only when the whole job succeeds, and until 2026-12-24 no run ever had, so the save
+      # was always skipped and the next run rebuilt FFmpeg from source.
+      # Measured: 16 minutes of Configure, every time, with zero caches in the repository.
+      #
+      # Only the binary archives. The vcpkg clone takes a minute to recreate, and its
+      # buildtrees would count gigabytes against the 10 GB repository limit.
+      - name: Restore vcpkg binaries
+        id: vcpkg-cache
+        uses: actions/cache/restore@v6
         with:
-          path: |
-            vcpkg-cache
-            vcpkg
+          path: vcpkg-cache
           # `vcpkg.json` carries the dependency set *and* the builtin-baseline, and
           # `ports/**` carries the FFmpeg feature whitelist -- a change to either produces
           # different binaries, so both belong in the key. Without ports/** a whitelist
@@ -95,6 +101,10 @@ jobs:
           key: vcpkg-${{ runner.os }}-${{ hashFiles('vcpkg.json', 'ports/**') }}
           restore-keys: |
             vcpkg-${{ runner.os }}-
+
+      - name: Create the binary cache directory
+        shell: pwsh
+        run: New-Item -ItemType Directory -Force vcpkg-cache | Out-Null
 
       - name: Bootstrap
         shell: pwsh
@@ -115,8 +125,17 @@ jobs:
           & (Join-Path $venv 'Scripts\python.exe') -m pip install --quiet clang-format==22.1.8 clang-tidy==22.1.8
 
       - name: Configure
+        id: configure
         shell: pwsh
         run: cmake --preset windows-msvc-release
+
+      - name: Save vcpkg binaries
+        # Straight after the step that produced them, so nothing later can cost the cache.
+        if: steps.vcpkg-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: vcpkg-cache
+          key: ${{ steps.vcpkg-cache.outputs.cache-primary-key }}
 
       - name: Configure the clang-tidy compile database
         shell: pwsh
@@ -137,13 +156,23 @@ jobs:
           #
           # Before the build and after the configure: a formatting failure should not wait
           # on a forty-minute compile, but clang-tidy cannot run without the database above.
-          .\scripts\lint.ps1 -Strict
+          #
+          # Teed to a file that is uploaded below: the hosted log expires after ninety
+          # days, and the first two Lint failures expired unread.
+          .\scripts\lint.ps1 -Strict *>&1 | Tee-Object -FilePath lint.log
+          exit $LASTEXITCODE
 
+      # From here on a red Lint does not hide the rest. It still fails the job, but a
+      # reviewer sees whether the change also breaks the build or the tests, in one run
+      # rather than three.
       - name: Build
+        id: build
+        if: ${{ !cancelled() && steps.configure.outcome == 'success' }}
         shell: pwsh
         run: cmake --build --preset windows-msvc-release --parallel
 
       - name: Test — CPU tier
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         shell: pwsh
         run: |
           # -LE gpu, never -L gpu. SPEC.md §20.1: a hosted runner has no real GPU and
@@ -151,6 +180,7 @@ jobs:
           ctest --preset windows-msvc-release -LE gpu --output-on-failure
 
       - name: Test — Python
+        if: ${{ !cancelled() && steps.configure.outcome == 'success' }}
         shell: pwsh
         env:
           QT_QPA_PLATFORM: offscreen
@@ -163,10 +193,11 @@ jobs:
 
       - name: Upload test logs
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ci-test-logs
           path: |
             build/windows-msvc-release/Testing/**/LastTest.log
             junit.xml
+            lint.log
           if-no-files-found: ignore
