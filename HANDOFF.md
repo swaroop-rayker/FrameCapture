@@ -14,7 +14,7 @@ Finish the performance work: five measured fixes are committed and need full ver
 |---|---|
 | `main` (`0d927c9`) | Protected: needs a PR with "Repository gates" and "Build and test" green |
 | `m10-licence-ci-profiling` | [PR 1](https://github.com/swaroop-rayker/FrameCapture/pull/1), head `91e6c87`. Gates green, "Build and test" still running when this was written; the previous head `2787c0f` passed both. The local branch is 2 commits behind |
-| `perf-fixes` (current) | **Local only, never pushed.** Cut from `ed950bd`. A trial merge with PR 1's branch has no conflicts |
+| `perf-fixes` (current) | Pushed as a backup; no PR yet. (`AGENTS.md` still says unpushed.) Cut from `ed950bd`. A trial merge with PR 1's branch has no conflicts |
 
 **The five fixes.** Details are in `docs/ENGINEERING_LOG.md`, results at the top of `perf/REPORT.md`.
 
@@ -59,7 +59,7 @@ Finish the performance work: five measured fixes are committed and need full ver
 4. **Handle leak,** about 7 per recording (thread handles and ALPC ports), site unknown. Measured *before* BUG-062, which may have changed it.
 5. **Over SPEC §25:** the engine used 11.5% of one core against 6%. AAC costs as much as video.
 6. **BUG-058** (Critical) and the other open decisions in `AGENTS.md` section 1 belong to the owner.
-7. **Waiting on the owner:** merging PR 1; pushing `perf-fixes` (offered, not answered); a game to benchmark, and permission to download PresentMon.
+7. **Waiting on the owner:** merging PR 1; a game to benchmark, and permission to download PresentMon.
 
 ## 5. Next steps, in order
 
@@ -81,7 +81,7 @@ Use the PowerShell setup in `AGENTS.md` section 2.
   - `perf/REPORT.md`: the opening still says "No fix has been applied".
   - `pause_recording` in `gui/framecapture_gui/engine.py`: its docstring's timing argument predates BUG-060.
   *Verify:* `.\scripts\pr-gates.ps1 -BaseRef origin/m10-licence-ci-profiling`.
-- [ ] **6. Push and open the PR** (ask the owner first). Base `m10-licence-ci-profiling`, or `main` once PR 1 has merged. Put the GPU tier result and the before/after table in the body. The owner merges.
+- [ ] **6. Push the new commits and open the PR** (ask the owner first). Base `m10-licence-ci-profiling`, or `main` once PR 1 has merged. Put the GPU tier result and the before/after table in the body. The owner merges.
 - [ ] **7. Refresh the installed copy:** `.\scripts\install-local.ps1`. The desktop icon runs the GUI from this folder with an **older engine**, so it has the GUI fixes but none of the engine ones.
 - [ ] **8. Then, separately:**
   - Rerun `perf/handles.py` to see whether the leak survived.
